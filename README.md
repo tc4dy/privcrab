@@ -44,7 +44,7 @@ It operates entirely locally. There is no telemetry or analytics, and it makes n
 
 ------------------------------------------------------------------------
 
-## Features
+## Features [>/]
 
 PrivCrab is designed to handle specific network footprint issues without
 bloating the binary.
