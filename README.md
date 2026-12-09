@@ -440,15 +440,3 @@ privcrab probe status --iface wlan0
 Issue](https://github.com/tc4dy/privcrab/issues)
 
 </div>
-
----
-
-<div align="center">
-
-![LOCAL FIRST](https://img.shields.io/badge/LOCAL--FIRST-36B878?style=flat-square)
-![NO TELEMETRY](https://img.shields.io/badge/NO%20TELEMETRY-9B6BDE?style=flat-square)
-![LINUX](https://img.shields.io/badge/BUILT%20FOR-LINUX-FF963B?style=flat-square)
-
-**Inspect your exposure. Control your network.**
-
-</div>
