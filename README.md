@@ -209,7 +209,7 @@ If you skip `setcap`, you must run all privileged commands with `sudo`.
 
 ------------------------------------------------------------------------
 
-## Usage
+## Usage [</>]
 
 Running `privcrab` without arguments prints the help menu. Every command
 follows a predictable structure.
