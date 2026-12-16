@@ -1,0 +1,14 @@
+#!/bin/sh
+reason="$1"
+iface="$2"
+
+case "$reason" in
+    BOUND|REBOOT|RENEW)
+        if [ ! -e /run/privcrab-dhcpcd.done ]; then
+            : > /run/privcrab-dhcpcd.done
+            /usr/local/bin/privcrab hostname randomize >/dev/null 2>&1 || true
+            /usr/local/bin/privcrab mac spoof --iface "$iface" >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+exit 0
