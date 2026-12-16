@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{ColorChoice, Parser, Subcommand};
@@ -23,6 +24,10 @@ use privcrab::modules::mac::{oui, spoof};
 use privcrab::modules::probe::{self, Mode};
 #[cfg(target_os = "linux")]
 use privcrab::modules::service;
+#[cfg(target_os = "linux")]
+use privcrab::modules::{audit, dhcp, firewall, sysctl};
+#[cfg(target_os = "linux")]
+use privcrab::util::capdrop;
 #[cfg(target_os = "linux")]
 use privcrab::util::iface::{list_interfaces_with_mac, warn_about_conflicts};
 #[cfg(target_os = "linux")]
@@ -83,6 +88,57 @@ pub enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Disable IPv6 or enable RFC 4941 privacy addresses")]
+    Ipv6 {
+        #[arg(long, conflicts_with_all = ["privacy", "status"], help = "Disable IPv6 on all interfaces")]
+        disable: bool,
+        #[arg(long, conflicts_with_all = ["disable", "status"], help = "Prefer temporary RFC 4941 addresses")]
+        privacy: bool,
+        #[arg(long, conflicts_with_all = ["disable", "privacy"], help = "Show current IPv6 sysctl values")]
+        status: bool,
+    },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Change the default IPv4 TTL to blur passive OS fingerprinting")]
+    Ttl {
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=255), help = "New net.ipv4.ip_default_ttl value")]
+        set: Option<u8>,
+    },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Block outbound traffic outside VPN or Tor interfaces")]
+    Killswitch {
+        #[command(subcommand)]
+        action: KillswitchAction,
+    },
+    #[command(about = "Inspect local network exposure without sending packets")]
+    Audit {
+        #[arg(long, help = "Read kernel tables only, no probes")]
+        offline: bool,
+    },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Reset DHCP client identifiers")]
+    Dhcp {
+        #[command(subcommand)]
+        action: DhcpAction,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+pub enum KillswitchAction {
+    #[command(about = "Install the strict kill-switch ruleset")]
+    On,
+    #[command(about = "Remove the strict kill-switch ruleset")]
+    Off,
+    #[command(about = "Show whether the kill-switch is active")]
+    Status,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+pub enum DhcpAction {
+    #[command(about = "Clear saved DUID and lease identities and generate a new DUID")]
+    Reset,
 }
 
 #[cfg(target_os = "linux")]
@@ -96,6 +152,19 @@ pub enum MacAction {
         vendor: Option<String>,
         #[arg(long, help = "Exact address to set, for example 02:aa:bb:cc:dd:ee")]
         mac: Option<String>,
+        #[arg(long, help = "Block all outbound traffic except VPN/Tor interfaces after spoofing")]
+        strict_killswitch: bool,
+    },
+    #[command(about = "Rotate the MAC address at randomized intervals")]
+    Rotate {
+        #[arg(long, help = "Interface to rotate (prompts if omitted)")]
+        iface: Option<String>,
+        #[arg(long, default_value_t = 600, help = "Minimum seconds between rotations")]
+        min_secs: u64,
+        #[arg(long, default_value_t = 1800, help = "Upper bound in seconds between rotations")]
+        max_secs: u64,
+        #[arg(long, help = "Detach and keep rotating after this command exits")]
+        background: bool,
     },
     #[command(about = "Put the saved MAC address back")]
     Restore {
@@ -117,11 +186,22 @@ pub enum DnsAction {
         provider: ProviderArg,
         #[arg(long, value_enum)]
         protocol: ProtocolArg,
+        #[arg(long, help = "Block all outbound traffic except VPN/Tor interfaces after applying")]
+        strict_killswitch: bool,
     },
     #[command(about = "Put the saved resolver configuration back")]
     Restore,
     #[command(about = "Resolve a name through the current system resolver")]
     Test,
+    #[command(hide = true)]
+    Proxy {
+        #[arg(long, value_enum)]
+        provider: ProviderArg,
+        #[arg(long, value_enum)]
+        protocol: ProtocolArg,
+        #[arg(long, default_value_t = 53)]
+        port: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -220,13 +300,16 @@ impl Command {
             Command::Leak { .. } => Need::None,
             Command::Mac { action } => match action {
                 MacAction::ListVendors | MacAction::ListInterfaces => Need::None,
-                MacAction::Spoof { .. } | MacAction::Restore { .. } => Need::NetAdmin,
+                MacAction::Spoof { .. } | MacAction::Restore { .. } | MacAction::Rotate { .. } => {
+                    Need::NetAdmin
+                }
             },
             Command::Dns { action } => match action {
                 DnsAction::Test => Need::None,
-                DnsAction::Set { .. } | DnsAction::Restore => Need::Root,
+                DnsAction::Proxy { .. } => Need::Root,
+                DnsAction::Set { .. } | DnsAction::Restore => Need::SysAdmin,
             },
-            Command::Hostname { .. } => Need::Root,
+            Command::Hostname { .. } => Need::SysAdmin,
             Command::Probe { action } => match action {
                 ProbeAction::Status { .. } => Need::None,
                 ProbeAction::Start { .. } => Need::NetAdminRaw,
@@ -235,6 +318,12 @@ impl Command {
             Command::Service { action } => match action {
                 ServiceAction::Install { .. } | ServiceAction::Remove => Need::Root,
             },
+            Command::Ipv6 { .. } | Command::Ttl { .. } | Command::Dhcp { .. } => Need::Root,
+            Command::Killswitch { action } => match action {
+                KillswitchAction::Status => Need::None,
+                KillswitchAction::On | KillswitchAction::Off => Need::NetAdmin,
+            },
+            Command::Audit { .. } => Need::None,
         }
     }
 }
@@ -260,6 +349,19 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Probe { action } => run_probe(action),
         #[cfg(target_os = "linux")]
         Command::Service { action } => run_service(action),
+        #[cfg(target_os = "linux")]
+        Command::Ipv6 {
+            disable,
+            privacy,
+            status,
+        } => run_ipv6(disable, privacy, status),
+        #[cfg(target_os = "linux")]
+        Command::Ttl { set } => run_ttl(set),
+        #[cfg(target_os = "linux")]
+        Command::Killswitch { action } => run_killswitch(action),
+        Command::Audit { offline } => run_audit(offline),
+        #[cfg(target_os = "linux")]
+        Command::Dhcp { action } => run_dhcp(action),
     }
 }
 
@@ -318,15 +420,74 @@ fn run_leak(action: LeakAction) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 fn run_mac(action: MacAction) -> anyhow::Result<()> {
     match action {
-        MacAction::Spoof { iface, vendor, mac } => {
+        MacAction::Spoof {
+            iface,
+            vendor,
+            mac,
+            strict_killswitch,
+        } => {
             let iface = resolve_iface(iface)?;
             warn_about_conflicts(&iface);
-            wrap("spoof", mac_spoof(&iface, vendor.as_deref(), mac.as_deref()))
+            let guard = arm_guard(&[]);
+            let outcome = wrap("spoof", mac_spoof(&iface, vendor.as_deref(), mac.as_deref()));
+            drop(guard);
+            outcome?;
+            if strict_killswitch {
+                activate_strict()?;
+            }
+            Ok(())
         }
         MacAction::Restore { iface } => {
             let iface = resolve_iface(iface)?;
             warn_about_conflicts(&iface);
             wrap("restore", mac_restore(&iface))
+        }
+        MacAction::Rotate {
+            iface,
+            min_secs,
+            max_secs,
+            background,
+        } => {
+            if min_secs == 0 || max_secs < min_secs {
+                return Err(anyhow::anyhow!(
+                    "invalid interval: min must be >= 1 and upper bound >= min"
+                ));
+            }
+            let iface = resolve_iface(iface)?;
+            warn_about_conflicts(&iface);
+            if background {
+                let exe = std::env::current_exe()?;
+                let child = std::process::Command::new(exe)
+                    .args([
+                        "mac",
+                        "rotate",
+                        "--iface",
+                        &iface,
+                        "--min-secs",
+                        &min_secs.to_string(),
+                        "--max-secs",
+                        &max_secs.to_string(),
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()?;
+                println!(
+                    "{}",
+                    ok(&format!(
+                        "rotation started in background, pid {}",
+                        bold_purple(&child.id().to_string())
+                    ))
+                );
+                println!(
+                    "{}",
+                    note("stop with pkill -f 'privcrab mac rotate' when not using a service unit")
+                );
+                return Ok(());
+            }
+            let min = Duration::from_secs(min_secs);
+            let max = Duration::from_secs(max_secs);
+            wrap("mac rotate", block_on(spoof::rotate(&iface, min, max))?)
         }
         MacAction::ListVendors => {
             println!("{}", bold_crab("vendors available for --vendor:"));
@@ -404,11 +565,31 @@ fn mac_restore(iface: &str) -> Result<(), AppError> {
 
 #[cfg(target_os = "linux")]
 fn run_dns(action: DnsAction) -> anyhow::Result<()> {
+    let outcome = run_dns_action(action);
+    capdrop::drop_effective();
+    outcome
+}
+
+#[cfg(target_os = "linux")]
+fn run_dns_action(action: DnsAction) -> anyhow::Result<()> {
     match action {
-        DnsAction::Set { provider, protocol } => {
+        DnsAction::Set {
+            provider,
+            protocol,
+            strict_killswitch,
+        } => {
             let target = provider.get();
             let proto = protocol.get();
-            wrap("dns set", block_on(dns::set(target, proto))?)?;
+            let guard = arm_guard(target.ips);
+            let applied = match block_on(dns::set(target, proto)) {
+                Ok(result) => wrap("dns set", result),
+                Err(err) => Err(err),
+            };
+            drop(guard);
+            applied?;
+            if strict_killswitch {
+                activate_strict()?;
+            }
             println!(
                 "{}",
                 ok(&format!(
@@ -441,11 +622,27 @@ fn run_dns(action: DnsAction) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        DnsAction::Proxy {
+            provider,
+            protocol,
+            port,
+        } => {
+            let target = provider.get();
+            let proto = protocol.get();
+            wrap("dns proxy", block_on(dns::serve_proxy(target, proto, port))?)
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 fn run_hostname(action: HostnameAction) -> anyhow::Result<()> {
+    let outcome = run_hostname_action(action);
+    capdrop::drop_effective();
+    outcome
+}
+
+#[cfg(target_os = "linux")]
+fn run_hostname_action(action: HostnameAction) -> anyhow::Result<()> {
     match action {
         HostnameAction::Randomize => {
             let name = wrap("randomize", hostname::randomize())?;
@@ -543,4 +740,139 @@ fn run_service(action: ServiceAction) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn arm_guard(allowed: &[std::net::IpAddr]) -> Option<firewall::TransientGuard> {
+    match firewall::arm_guard(allowed) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            tracing::debug!("leak guard not armed: {err}");
+            eprintln!("{}", note(&format!("leak guard not armed: {err}")));
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn activate_strict() -> anyhow::Result<()> {
+    let tunnels = firewall::tunnel_ifaces();
+    wrap("strict killswitch", firewall::apply_strict(&tunnels))?;
+    println!(
+        "{}",
+        ok(&format!(
+            "strict killswitch active, allowed interfaces: {}",
+            tunnels.join(", ")
+        ))
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_ipv6(disable: bool, privacy: bool, status: bool) -> anyhow::Result<()> {
+    if disable {
+        wrap("ipv6 disable", sysctl::ipv6_disable())?;
+        println!("{}", ok("ipv6 disabled on all interfaces"));
+        println!("{}", note("persisted in /etc/sysctl.d/99-privcrab.conf"));
+        return Ok(());
+    }
+    if privacy {
+        wrap("ipv6 privacy", sysctl::ipv6_privacy())?;
+        println!("{}", ok("ipv6 privacy addresses enabled (RFC 4941)"));
+        println!("{}", note("persisted in /etc/sysctl.d/99-privcrab.conf"));
+        return Ok(());
+    }
+    let _ = status;
+    for (key, value) in sysctl::ipv6_status() {
+        match value {
+            Some(value) => println!("{}", note(&format!("{key} = {}", green(&value)))),
+            None => println!("{}", warn(&format!("{key} = unavailable"))),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_ttl(set: Option<u8>) -> anyhow::Result<()> {
+    match set {
+        Some(value) => {
+            wrap("ttl", sysctl::ipv4_ttl(value))?;
+            println!(
+                "{}",
+                ok(&format!(
+                    "default ipv4 ttl is now {}",
+                    green(&value.to_string())
+                ))
+            );
+            println!("{}", note("persisted in /etc/sysctl.d/99-privcrab.conf"));
+        }
+        None => match sysctl::current_ttl() {
+            Ok(value) => println!("{}", note(&format!("default ipv4 ttl: {}", green(&value)))),
+            Err(err) => {
+                return Err(anyhow::Error::new(AppError::Sysctl(err)).context("ttl"));
+            }
+        },
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
+    match action {
+        KillswitchAction::Status => {
+            if firewall::strict_active() {
+                println!("{}", ok("strict killswitch is active"));
+            } else {
+                println!("{}", note("strict killswitch is not active"));
+            }
+            Ok(())
+        }
+        KillswitchAction::On => activate_strict(),
+        KillswitchAction::Off => {
+            if wrap("killswitch off", firewall::clear_strict())? {
+                println!("{}", ok("strict killswitch removed"));
+            } else {
+                println!("{}", note("strict killswitch was not active"));
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_dhcp(action: DhcpAction) -> anyhow::Result<()> {
+    let DhcpAction::Reset = action;
+    let report = wrap("dhcp reset", dhcp::reset())?;
+    println!(
+        "{}",
+        ok(&format!(
+            "cleared {} duid file(s) and {} lease file(s)",
+            report.removed_duid.len(),
+            report.removed_leases.len()
+        ))
+    );
+    if let Some(duid) = report.new_duid {
+        println!("{}", note(&format!("new duid: {}", green(&duid))));
+    } else {
+        println!(
+            "{}",
+            note("no dhcpcd state directory found, nothing to regenerate")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_audit(offline: bool) -> anyhow::Result<()> {
+    if !offline {
+        return Err(anyhow::anyhow!("audit only runs offline, pass --offline"));
+    }
+    let report = wrap("audit", audit::inspect())?;
+    audit::print(&report);
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_audit(_offline: bool) -> anyhow::Result<()> {
+    Err(anyhow::anyhow!("audit is only available on Linux"))
 }
