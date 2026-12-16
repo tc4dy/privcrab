@@ -6,6 +6,7 @@ use crate::error::PrivError;
 
 const CAP_NET_ADMIN: u64 = 1 << 12;
 const CAP_NET_RAW: u64 = 1 << 13;
+const CAP_SYS_ADMIN: u64 = 1 << 21;
 
 pub fn cap_eff(status: &str) -> Option<u64> {
     status
@@ -19,6 +20,7 @@ pub enum Need {
     None,
     NetAdmin,
     NetAdminRaw,
+    SysAdmin,
     Root,
 }
 
@@ -35,6 +37,7 @@ impl Need {
             }
             Need::NetAdmin => require_caps(CAP_NET_ADMIN),
             Need::NetAdminRaw => require_caps(CAP_NET_ADMIN | CAP_NET_RAW),
+            Need::SysAdmin => require_caps(CAP_SYS_ADMIN),
         }
     }
 
@@ -54,6 +57,12 @@ impl Need {
             Need::NetAdminRaw => {
                 eprintln!("[!] CAP_NET_ADMIN and CAP_NET_RAW are required");
                 eprintln!("[>] run as root or: sudo setcap cap_net_admin,cap_net_raw+ep ./privcrab");
+            }
+            Need::SysAdmin => {
+                eprintln!("[!] CAP_SYS_ADMIN is required");
+                eprintln!(
+                    "[>] run as root or: sudo setcap cap_sys_admin+ep ./privcrab plus write access to /etc/resolv.conf, /etc/hostname and /etc/hosts"
+                );
             }
             Need::None => {}
         }
