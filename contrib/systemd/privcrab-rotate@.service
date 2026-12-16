@@ -1,0 +1,12 @@
+[Unit]
+Description=privcrab randomized MAC rotation on %i
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/privcrab mac rotate --iface %i --min-secs 600 --max-secs 1800
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
