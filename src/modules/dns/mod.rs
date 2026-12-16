@@ -1,15 +1,17 @@
 pub mod doh;
 pub mod dot;
 pub mod providers;
+pub mod proxy;
 
 use std::fs;
-use std::net::IpAddr;
-use std::path::PathBuf;
-use std::process::Command;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use hickory_resolver::error::{ResolveError, ResolveErrorKind};
 use hickory_resolver::TokioAsyncResolver;
+use zeroize::Zeroize;
 
 use self::providers::Provider;
 use crate::config::DnsBackup;
@@ -18,8 +20,20 @@ use crate::util::backup;
 use crate::util::iface::is_valid_name;
 
 const RESOLV: &str = "/etc/resolv.conf";
-const RESOLV_TMP: &str = "/etc/resolv.conf.privcrab.tmp";
+const PROXY_PID_FILE: &str = "/run/privcrab-dns.pid";
 const SETTLE: Duration = Duration::from_millis(300);
+
+fn resolv_file() -> PathBuf {
+    std::env::var_os("PRIVCRAB_RESOLV")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(RESOLV))
+}
+
+fn resolv_tmp(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".privcrab.tmp");
+    PathBuf::from(name)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -125,25 +139,37 @@ pub async fn test() -> Result<Vec<IpAddr>, DnsError> {
 
 pub fn restore() -> Result<bool, DnsError> {
     let state = backup::load()?;
-    let saved = match state.dns {
+    let mut saved = match state.dns {
         Some(saved) => saved,
         None => return Ok(false),
     };
+    let mut outcome = Ok(());
+    if saved.proxy == Some(true) {
+        if saved.iface.is_none() {
+            unlock_resolv();
+        }
+        stop_local_proxy();
+    }
     match &saved.iface {
         Some(iface) => {
             if !is_valid_name(iface) {
-                return Err(DnsError::CommandFailed("resolvectl revert".to_string()));
+                outcome = Err(DnsError::CommandFailed("resolvectl revert".to_string()));
+            } else if let Err(err) = resolvectl(&["revert", iface]) {
+                outcome = Err(err);
             }
-            resolvectl(&["revert", iface])?;
         }
         None => {
             let kind = saved
                 .kind
                 .map(ResolvKind::from_u8)
                 .unwrap_or(ResolvKind::PlainFile);
-            write_resolv(kind, &saved.resolv_contents)?;
+            if let Err(err) = write_resolv(kind, &saved.resolv_contents) {
+                outcome = Err(err);
+            }
         }
     }
+    saved.zeroize();
+    outcome?;
     backup::update(|state| state.dns = None)?;
     Ok(true)
 }
@@ -166,28 +192,23 @@ pub(crate) async fn check_with(
 
 pub(crate) async fn apply(provider: &Provider, protocol: Protocol) -> Result<(), DnsError> {
     let kind = resolv_conf_kind();
-    if protocol == Protocol::Doh && kind != ResolvKind::SystemdResolved {
-        return Err(DnsError::CommandFailed(
-            "DoH requires a local forwarder; use --protocol dot or systemd-resolved".to_string(),
-        ));
+    if protocol == Protocol::Doh || kind != ResolvKind::SystemdResolved {
+        return apply_local_proxy(provider, protocol, kind).await;
     }
-    let contents = fs::read_to_string(RESOLV).map_err(DnsError::SystemResolverWrite)?;
-    let iface = match kind {
-        ResolvKind::SystemdResolved => Some(default_iface()?),
-        _ => None,
-    };
+    let contents = fs::read_to_string(resolv_file()).map_err(DnsError::SystemResolverWrite)?;
+    let iface = default_iface()?;
     let entry = DnsBackup {
         resolv_contents: contents,
-        iface: iface.clone(),
+        iface: Some(iface.clone()),
         kind: Some(kind.to_u8()),
+        proxy: None,
     };
     backup::update(|state| {
         if state.dns.is_none() {
             state.dns = Some(entry);
         }
     })?;
-    let written = write_config(kind, provider, protocol, iface.as_deref());
-    let outcome = match written {
+    let outcome = match push_resolved(&iface, provider, protocol) {
         Ok(()) => {
             tokio::time::sleep(SETTLE).await;
             system_lookup(provider.dot_host, provider.name)
@@ -204,6 +225,165 @@ pub(crate) async fn apply(provider: &Provider, protocol: Protocol) -> Result<(),
         return Err(err);
     }
     Ok(())
+}
+
+async fn apply_local_proxy(
+    provider: &Provider,
+    protocol: Protocol,
+    kind: ResolvKind,
+) -> Result<(), DnsError> {
+    let contents = fs::read_to_string(resolv_file()).map_err(DnsError::SystemResolverWrite)?;
+    let iface = match kind {
+        ResolvKind::SystemdResolved => Some(default_iface()?),
+        _ => None,
+    };
+    let entry = DnsBackup {
+        resolv_contents: contents,
+        iface: iface.clone(),
+        kind: Some(kind.to_u8()),
+        proxy: Some(true),
+    };
+    backup::update(|state| {
+        if state.dns.is_none() {
+            state.dns = Some(entry);
+        }
+    })?;
+    let outcome = async {
+        start_local_proxy(provider, protocol)?;
+        match &iface {
+            Some(name) => point_resolved_proxy(name)?,
+            None => {
+                write_local_resolv()?;
+                lock_resolv();
+            }
+        }
+        tokio::time::sleep(SETTLE).await;
+        system_lookup(provider.dot_host, provider.name)
+            .await
+            .map(|_| ())
+    }
+    .await;
+    if let Err(err) = outcome {
+        if let Err(undo) = restore() {
+            tracing::debug!("{undo:?}");
+            eprintln!("[!] rollback failed: {undo}");
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn point_resolved_proxy(iface: &str) -> Result<(), DnsError> {
+    resolvectl(&["dns", iface, "127.0.0.1"])?;
+    resolvectl(&["domain", iface, "~."])?;
+    resolvectl(&["dnsovertls", iface, "no"])
+}
+
+fn write_local_resolv() -> Result<(), DnsError> {
+    let desired = "nameserver 127.0.0.1\noptions edns0\n";
+    unlock_resolv();
+    write_in_place(&resolv_file(), desired)
+}
+
+pub async fn serve_proxy(provider: &Provider, protocol: Protocol, port: u16) -> Result<(), DnsError> {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let socket = tokio::net::UdpSocket::bind(addr)
+        .await
+        .map_err(|err| DnsError::CommandFailed(format!("bind {addr}: {err}")))?;
+    fs::write(PROXY_PID_FILE, format!("{}\n", std::process::id()))
+        .map_err(DnsError::SystemResolverWrite)?;
+    let resolver = proxy::build_resolver(provider, protocol);
+    let result = proxy::serve_with(resolver, socket).await;
+    let _ = fs::remove_file(PROXY_PID_FILE);
+    result
+}
+
+fn proxy_pid() -> Option<i32> {
+    fs::read_to_string(PROXY_PID_FILE)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+}
+
+fn start_local_proxy(provider: &Provider, protocol: Protocol) -> Result<(), DnsError> {
+    stop_local_proxy();
+    let exe = std::env::current_exe()
+        .map_err(|err| DnsError::CommandFailed(format!("current_exe: {err}")))?;
+    let proto = protocol.label().to_ascii_lowercase();
+    let mut child = Command::new(exe)
+        .args([
+            "dns", "proxy", "--provider", provider.name, "--protocol", &proto,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| DnsError::CommandFailed(format!("spawn dns proxy: {err}")))?;
+    for _ in 0..60 {
+        if proxy_pid().is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(DnsError::CommandFailed(
+        "local dns proxy did not start".to_string(),
+    ))
+}
+
+pub fn stop_local_proxy() {
+    if let Some(pid) = proxy_pid() {
+        if is_our_proxy(pid) {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            for _ in 0..20 {
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                if !alive {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    let _ = fs::remove_file(PROXY_PID_FILE);
+}
+
+fn is_our_proxy(pid: i32) -> bool {
+    fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            text.contains("privcrab") && text.contains("proxy")
+        })
+        .unwrap_or(false)
+}
+
+fn resolv_lock_target() -> PathBuf {
+    let path = resolv_file();
+    fs::canonicalize(&path).unwrap_or(path)
+}
+
+pub fn lock_resolv() {
+    let target = resolv_lock_target();
+    let outcome = Command::new("chattr")
+        .arg("+i")
+        .arg(&target)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !matches!(outcome, Ok(status) if status.success()) {
+        eprintln!("[!] could not lock {} with chattr +i", target.display());
+    }
+}
+
+pub fn unlock_resolv() {
+    let target = resolv_lock_target();
+    let _ = Command::new("chattr")
+        .arg("-i")
+        .arg(&target)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn classify(err: &ResolveError, label: &str) -> DnsError {
@@ -267,55 +447,33 @@ fn push_resolved(iface: &str, provider: &Provider, protocol: Protocol) -> Result
     resolvectl(&["dnsovertls", iface, mode])
 }
 
-fn nm_dns_mode() -> String {
-    let mut files = vec![PathBuf::from("/etc/NetworkManager/NetworkManager.conf")];
-    if let Ok(entries) = fs::read_dir("/etc/NetworkManager/conf.d") {
-        let mut extra: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("conf"))
-            .collect();
-        extra.sort();
-        files.extend(extra);
-    }
-    let mut mode = "default".to_string();
-    for file in files {
-        if let Some(value) = fs::read_to_string(&file)
-            .ok()
-            .as_deref()
-            .and_then(parse_dns_key)
-        {
-            mode = value;
-        }
-    }
-    mode
-}
-
 fn write_resolv(kind: ResolvKind, contents: &str) -> Result<(), DnsError> {
+    let path = resolv_file();
     match kind {
         ResolvKind::PlainFile => {
-            if let Err(err) = fs::write(RESOLV_TMP, contents) {
-                let _ = fs::remove_file(RESOLV_TMP);
+            let tmp = resolv_tmp(&path);
+            if let Err(err) = fs::write(&tmp, contents) {
+                let _ = fs::remove_file(&tmp);
                 return Err(DnsError::SystemResolverWrite(err));
             }
-            match fs::rename(RESOLV_TMP, RESOLV) {
+            match fs::rename(&tmp, &path) {
                 Ok(()) => Ok(()),
                 Err(err)
                     if err.raw_os_error() == Some(libc::EBUSY)
                         || err.raw_os_error() == Some(libc::EXDEV) =>
                 {
-                    let _ = fs::remove_file(RESOLV_TMP);
-                    write_in_place(RESOLV, contents)
+                    let _ = fs::remove_file(&tmp);
+                    write_in_place(&path, contents)
                 }
                 Err(err) => {
-                    let _ = fs::remove_file(RESOLV_TMP);
+                    let _ = fs::remove_file(&tmp);
                     Err(DnsError::SystemResolverWrite(err))
                 }
             }
         }
-        ResolvKind::NetworkManager | ResolvKind::OtherSymlink => write_in_place(RESOLV, contents),
+        ResolvKind::NetworkManager | ResolvKind::OtherSymlink => write_in_place(&path, contents),
         ResolvKind::OpenResolv => {
-            write_in_place(RESOLV, contents)?;
+            write_in_place(&path, contents)?;
             let output = Command::new("resolvconf")
                 .arg("-u")
                 .output()
@@ -327,43 +485,18 @@ fn write_resolv(kind: ResolvKind, contents: &str) -> Result<(), DnsError> {
                 Err(DnsError::CommandFailed("resolvconf -u".to_string()))
             }
         }
-        ResolvKind::Dhcpcd => write_in_place(RESOLV, contents),
+        ResolvKind::Dhcpcd => write_in_place(&path, contents),
         ResolvKind::SystemdResolved => {
             Err(DnsError::CommandFailed("resolv.conf update".to_string()))
         }
     }
 }
 
-fn write_in_place(path: &str, contents: &str) -> Result<(), DnsError> {
+fn write_in_place(path: &Path, contents: &str) -> Result<(), DnsError> {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, contents).map_err(DnsError::SystemResolverWrite)?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
     Ok(())
 }
 
-fn write_config(
-    kind: ResolvKind,
-    provider: &Provider,
-    protocol: Protocol,
-    iface: Option<&str>,
-) -> Result<(), DnsError> {
-    if let (ResolvKind::SystemdResolved, Some(iface)) = (kind, iface) {
-        eprintln!("[!] /etc/resolv.conf is managed by systemd-resolved, using resolvectl on {iface}");
-        if protocol == Protocol::Doh {
-            eprintln!(
-                "[!] systemd-resolved has no DoH support, queries to {} are sent unencrypted",
-                provider.name
-            );
-        }
-        return push_resolved(iface, provider, protocol);
-    }
-    if kind == ResolvKind::NetworkManager && nm_dns_mode() != "none" {
-        eprintln!("[!] NetworkManager may overwrite resolv.conf on reconnect, set dns=none in NetworkManager.conf");
-    }
-    eprintln!(
-        "[!] resolv.conf cannot carry {}, queries to {} are sent unencrypted",
-        protocol.label(),
-        provider.name
-    );
-    write_resolv(kind, &render_resolv(provider.ips))
-}
+
