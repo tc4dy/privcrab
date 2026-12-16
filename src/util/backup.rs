@@ -4,18 +4,21 @@ use std::path::Path;
 
 use crate::config::{state_path, State};
 use crate::error::BackupError;
+use zeroize::Zeroize;
 
 pub fn load() -> Result<State, BackupError> {
     load_from(&state_path())
 }
 
 pub fn load_from(path: &Path) -> Result<State, BackupError> {
-    let text = match fs::read_to_string(path) {
+    let mut text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
         Err(err) => return Err(BackupError::ReadFailed(err)),
     };
-    match State::from_json(&text) {
+    let parsed = State::from_json(&text);
+    text.zeroize();
+    match parsed {
         Ok(state) => Ok(state),
         Err(err) => {
             tracing::debug!("{err:?}");
@@ -32,9 +35,15 @@ pub fn save(state: &State) -> Result<(), BackupError> {
 }
 
 pub fn save_to(path: &Path, state: &State) -> Result<(), BackupError> {
-    let json = state
+    let mut json = state
         .to_json()
         .map_err(|err| BackupError::Corrupt(err.to_string()))?;
+    let outcome = save_json(path, &json);
+    json.zeroize();
+    outcome
+}
+
+fn save_json(path: &Path, json: &str) -> Result<(), BackupError> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(BackupError::WriteFailed)?;
     }
