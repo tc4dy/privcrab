@@ -1,3 +1,4 @@
+use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
 use rand::Rng;
 
@@ -54,7 +55,7 @@ pub fn vendors() -> Vec<&'static str> {
 }
 
 pub fn random_mac_for_vendor(vendor: &str) -> Option<String> {
-    let mut rng = rand::thread_rng();
+    let mut rng = OsRng;
     let prefixes: Vec<&str> = OUI
         .iter()
         .filter(|(_, name)| name.eq_ignore_ascii_case(vendor))
@@ -73,7 +74,7 @@ pub fn random_mac_for_vendor(vendor: &str) -> Option<String> {
 }
 
 pub fn random_mac() -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = OsRng;
     let mut bytes = match OUI
         .choose(&mut rng)
         .and_then(|(prefix, _)| parse_prefix(prefix))
