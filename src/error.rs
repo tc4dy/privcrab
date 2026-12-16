@@ -27,6 +27,14 @@ pub enum AppError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Service(#[from] ServiceError),
+    #[error(transparent)]
+    Firewall(#[from] FirewallError),
+    #[error(transparent)]
+    Sysctl(#[from] SysctlError),
+    #[error(transparent)]
+    Dhcp(#[from] DhcpError),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
 }
 
 #[derive(Debug, Error)]
@@ -153,4 +161,46 @@ pub enum ServiceError {
     DisableFailed(String),
     #[error("systemd not available")]
     SystemdUnavailable,
+    #[error("invalid interface name: {0}")]
+    InvalidInterface(String),
+}
+
+#[derive(Debug, Error)]
+pub enum FirewallError {
+    #[error("neither nft nor iptables is available")]
+    Unavailable,
+    #[error("firewall backend failed: {0}")]
+    CommandFailed(String),
+    #[error("could not start firewall backend")]
+    SpawnFailed(#[source] io::Error),
+    #[error("could not inspect existing firewall state")]
+    ProbeFailed(#[source] io::Error),
+}
+
+#[derive(Debug, Error)]
+pub enum SysctlError {
+    #[error("could not read {0}")]
+    ReadFailed(String, #[source] io::Error),
+    #[error("could not write {0}")]
+    WriteFailed(String, #[source] io::Error),
+    #[error("invalid value for {0}: {1}")]
+    InvalidValue(String, String),
+    #[error("could not persist sysctl settings")]
+    PersistFailed(#[source] io::Error),
+}
+
+#[derive(Debug, Error)]
+pub enum DhcpError {
+    #[error("could not clear {0}")]
+    ClearFailed(String, #[source] io::Error),
+    #[error("could not write new DUID")]
+    DuidWriteFailed(#[source] io::Error),
+    #[error("could not prepare DUID directory {0}")]
+    DirFailed(String, #[source] io::Error),
+}
+
+#[derive(Debug, Error)]
+pub enum AuditError {
+    #[error("could not read {0}")]
+    ReadFailed(String, #[source] io::Error),
 }
