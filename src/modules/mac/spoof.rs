@@ -2,16 +2,74 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use rand::rngs::OsRng;
+use rand::Rng;
+
 use crate::config::{state_path, MacBackup};
 use crate::error::MacError;
-use crate::modules::mac::{format_mac, parse_mac};
+use crate::modules::dhcp;
+use crate::modules::firewall;
+use crate::modules::mac::{format_mac, oui, parse_mac};
+use crate::style::{green, note, ok, warn};
 use crate::util::backup;
 use crate::util::iface::{validate_name, Link, SysLink};
 
 const SETTLE: Duration = Duration::from_millis(150);
 
 pub fn spoof(iface: &str, mac: &str) -> Result<(), MacError> {
-    spoof_with(&SysLink, &state_path(), iface, mac, SETTLE)
+    spoof_with(&SysLink, &state_path(), iface, mac, SETTLE)?;
+    if std::env::var_os("PRIVCRAB_NO_HOOKS").is_none() {
+        match dhcp::reset() {
+            Ok(report) if report.changed() => {
+                tracing::debug!(
+                    "dhcp identity reset: {} duid file(s), {} lease file(s)",
+                    report.removed_duid.len(),
+                    report.removed_leases.len()
+                );
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("[!] dhcp identity reset failed: {err}"),
+        }
+    }
+    Ok(())
+}
+
+pub fn rotation_delay(min: Duration, max: Duration) -> Duration {
+    let low = min.as_secs();
+    let high = max.as_secs().max(low);
+    let mut rng = OsRng;
+    Duration::from_secs(rng.gen_range(low..=high))
+}
+
+pub async fn rotate(iface: &str, min: Duration, max: Duration) -> Result<(), MacError> {
+    loop {
+        let target = oui::random_mac();
+        let guard = match firewall::arm_guard(&[]) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                tracing::debug!("rotation guard not armed: {err}");
+                None
+            }
+        };
+        let outcome = spoof(iface, &target);
+        drop(guard);
+        match outcome {
+            Ok(()) => println!(
+                "{}",
+                ok(&format!("{iface} rotated to {}", green(&target)))
+            ),
+            Err(err) => println!("{}", warn(&format!("rotation failed on {iface}: {err}"))),
+        }
+        let wait = rotation_delay(min, max);
+        println!("{}", note(&format!("next rotation in {}s", wait.as_secs())));
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("{}", note("rotation stopped"));
+                return Ok(());
+            }
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
 }
 
 pub fn restore(iface: &str) -> Result<bool, MacError> {
