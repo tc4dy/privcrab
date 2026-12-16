@@ -1,5 +1,11 @@
 #[cfg(target_os = "linux")]
+pub mod audit;
+#[cfg(target_os = "linux")]
+pub mod dhcp;
+#[cfg(target_os = "linux")]
 pub mod dns;
+#[cfg(target_os = "linux")]
+pub mod firewall;
 #[cfg(target_os = "linux")]
 pub mod hostname;
 pub mod leak;
@@ -9,3 +15,5 @@ pub mod mac;
 pub mod probe;
 #[cfg(target_os = "linux")]
 pub mod service;
+#[cfg(target_os = "linux")]
+pub mod sysctl;
