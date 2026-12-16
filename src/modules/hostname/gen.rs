@@ -1,3 +1,4 @@
+use rand::rngs::OsRng;
 use rand::Rng;
 
 pub static ADJECTIVES: [&str; 40] = [
@@ -15,7 +16,7 @@ pub static NOUNS: [&str; 40] = [
 ];
 
 pub fn generate() -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = OsRng;
     let adjective = ADJECTIVES[rng.gen_range(0..ADJECTIVES.len())];
     let noun = NOUNS[rng.gen_range(0..NOUNS.len())];
     format!("{adjective}-{noun}-{:04x}", rng.gen::<u16>())
