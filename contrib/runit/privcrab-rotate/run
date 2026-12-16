@@ -1,0 +1,4 @@
+#!/bin/sh
+exec 2>&1
+iface="${PRIVCRAB_IFACE:-wlan0}"
+exec /usr/local/bin/privcrab mac rotate --iface "$iface" --min-secs "${PRIVCRAB_MIN:-600}" --max-secs "${PRIVCRAB_MAX:-1800}"
