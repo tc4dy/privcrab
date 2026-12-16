@@ -1,0 +1,6 @@
+#!/sbin/openrc-run
+description="privcrab randomized MAC rotation"
+command="/usr/local/bin/privcrab"
+command_args="mac rotate --iface ${PRIVCRAB_IFACE:-wlan0} --min-secs ${PRIVCRAB_MIN:-600} --max-secs ${PRIVCRAB_MAX:-1800}"
+command_background="yes"
+pidfile="/run/privcrab-rotate.pid"
