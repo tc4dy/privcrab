@@ -21,7 +21,7 @@ It operates entirely locally. There is no telemetry or analytics, and it makes n
   <img src="photos/privcrab.png" alt="PrivCrab Logo" width="340">
 </div>
 
-------------------------------------------------------------------------
+---
 
 ## Table of Contents
 
@@ -42,7 +42,7 @@ It operates entirely locally. There is no telemetry or analytics, and it makes n
   - [5. Probe Monitoring](#5-probe-monitoring-experimental)
 - [Privacy and Safety Notes](#privacy-and-safety-notes)
 
-------------------------------------------------------------------------
+---
 
 ## Features [>/]
 
@@ -95,7 +95,15 @@ bloating the binary.
   safely moved aside as `.bak` rather than panicking or losing your
   original MAC/hostname.
 
-------------------------------------------------------------------------
+---
+
+## [~] Repo Deep Dive & Interactive Wiki
+
+This repository is indexed by **DeepWiki**, which provides an auto-generated, interactive wiki for the codebase. You can ask questions in natural language and get answers grounded in the actual source code.
+
+> **[Explore this repo on DeepWiki](https://deepwiki.com/tc4dy/privcrab)**
+
+---
 
 ## Why Linux-First?
 
@@ -118,7 +126,7 @@ administrative access.
 If you care about actual digital sovereignty, your network layer must
 run on an OS you control. PrivCrab is designed for that reality.
 
-------------------------------------------------------------------------
+---
 
 ## Installation
 
