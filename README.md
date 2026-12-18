@@ -23,7 +23,7 @@ It operates entirely locally. There is no telemetry or analytics, and it makes n
 
 ---
 
-## Table of Contents
+## Table of Contents >
 
 - [Features](#features)
 - [Why Linux-First?](#why-linux-first)
