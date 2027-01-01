@@ -49,6 +49,7 @@ fn looks_lease(name: &str) -> bool {
 
 pub fn reset_in(dhcpcd_dirs: &[&Path], lease_dirs: &[&Path]) -> Result<DhcpReset, DhcpError> {
     let mut report = DhcpReset::default();
+    let mut fresh: Option<String> = None;
     for dir in dhcpcd_dirs {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -65,7 +66,7 @@ pub fn reset_in(dhcpcd_dirs: &[&Path], lease_dirs: &[&Path]) -> Result<DhcpReset
                 report.removed_duid.push(path.display().to_string());
             }
         }
-        let duid = generate_duid();
+        let duid = fresh.get_or_insert_with(generate_duid).clone();
         let target = dir.join("duid");
         fs::write(&target, format!("{duid}\n"))
             .map_err(DhcpError::DuidWriteFailed)?;

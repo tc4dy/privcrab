@@ -143,6 +143,22 @@ fn dhcp_reset_clears_duids_and_leases_and_writes_new_duid() {
 }
 
 #[test]
+fn dhcp_reset_writes_the_same_duid_to_every_dhcpcd_directory() {
+    let root = scratch("dhcp-dual");
+    let first = root.join("dhcpcd");
+    let second = root.join("dhcpcd5");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    fs::write(first.join("duid"), "00010001aabb").unwrap();
+    let report = reset_in(&[first.as_path(), second.as_path()], &[]).unwrap();
+    let written_first = fs::read_to_string(first.join("duid")).unwrap();
+    let written_second = fs::read_to_string(second.join("duid")).unwrap();
+    assert_eq!(written_first, written_second);
+    assert_eq!(written_first.trim(), report.new_duid.unwrap());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn dhcp_reset_ignores_missing_directories() {
     let root = scratch("dhcp-empty");
     let missing = root.join("absent");
