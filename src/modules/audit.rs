@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use serde::Serialize;
+
 use crate::error::AuditError;
 use crate::modules::sysctl;
 use crate::style::{bold_purple, bold_turquoise, note, ok, turquoise, warn};
 use crate::util::backup;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SocketEntry {
     pub proto: &'static str,
     pub addr: IpAddr,
@@ -17,14 +19,14 @@ pub struct SocketEntry {
     pub process: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RouteEntry {
     pub iface: String,
     pub gateway: Option<Ipv4Addr>,
     pub metric: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AuditReport {
     pub listening: Vec<SocketEntry>,
     pub default_routes: Vec<RouteEntry>,

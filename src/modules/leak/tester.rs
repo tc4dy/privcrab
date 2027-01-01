@@ -5,6 +5,8 @@ use hickory_resolver::TokioAsyncResolver;
 use reqwest::Client;
 use tokio::task::JoinSet;
 
+use serde::Serialize;
+
 use super::providers::{DC_RANGES, IPV4_ENDPOINTS, IPV6_ENDPOINTS};
 use crate::error::LeakError;
 use crate::style::{green, neg, note, ok, purple, turquoise, warn};
@@ -12,7 +14,7 @@ use crate::style::{green, neg, note, ok, purple, turquoise, warn};
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY: usize = 8192;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LeakReport {
     pub ipv4: Option<String>,
     pub ipv6: Option<String>,

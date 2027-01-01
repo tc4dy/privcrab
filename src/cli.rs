@@ -53,6 +53,20 @@ pub struct Cli {
     pub command: Command,
 }
 
+impl Cli {
+    pub fn emits_json(&self) -> bool {
+        match &self.command {
+            Command::Leak {
+                action: LeakAction::Test { json, .. },
+            } => *json,
+            Command::Audit { json, .. } => *json,
+            #[cfg(target_os = "linux")]
+            Command::Status { json } => *json,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     #[cfg(target_os = "linux")]
@@ -116,10 +130,15 @@ pub enum Command {
     Audit {
         #[arg(long, help = "Read kernel tables only, no probes")]
         offline: bool,
+        #[arg(long, help = "Print the report as JSON")]
+        json: bool,
     },
     #[cfg(target_os = "linux")]
     #[command(about = "Show saved backups, resolver and firewall status")]
-    Status,
+    Status {
+        #[arg(long, help = "Print the status as JSON")]
+        json: bool,
+    },
     #[cfg(target_os = "linux")]
     #[command(about = "Reset DHCP client identifiers")]
     Dhcp {
@@ -218,6 +237,8 @@ pub enum LeakAction {
     Test {
         #[arg(long, help = "Wait for every endpoint and print each result")]
         full: bool,
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
     },
 }
 
@@ -328,7 +349,7 @@ impl Command {
                 KillswitchAction::Status => Need::None,
                 KillswitchAction::On | KillswitchAction::Off => Need::NetAdmin,
             },
-            Command::Audit { .. } | Command::Status => Need::None,
+            Command::Audit { .. } | Command::Status { .. } => Need::None,
         }
     }
 }
@@ -364,9 +385,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Ttl { set } => run_ttl(set),
         #[cfg(target_os = "linux")]
         Command::Killswitch { action } => run_killswitch(action),
-        Command::Audit { offline } => run_audit(offline),
+        Command::Audit { offline, json } => run_audit(offline, json),
         #[cfg(target_os = "linux")]
-        Command::Status => run_status(),
+        Command::Status { json } => run_status(json),
         #[cfg(target_os = "linux")]
         Command::Dhcp { action } => run_dhcp(action),
     }
@@ -420,8 +441,17 @@ fn block_on_multi<F: Future>(future: F) -> anyhow::Result<F::Output> {
 }
 
 fn run_leak(action: LeakAction) -> anyhow::Result<()> {
-    let LeakAction::Test { full } = action;
-    wrap("leak test", block_on(leak::test(full))?)
+    let LeakAction::Test { full, json } = action;
+    let report = wrap("leak test", block_on(leak::tester::run_with(full))?)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).context("serialize leak report")?
+        );
+    } else {
+        leak::tester::print(&report);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -862,15 +892,50 @@ fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_status() -> anyhow::Result<()> {
+fn run_status(json: bool) -> anyhow::Result<()> {
     let host = nix::unistd::gethostname()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "unknown".to_string());
+    let state = wrap("status", backup::load())?;
+    let strict = firewall::strict_active();
+    let guard = firewall::guard_active();
+    let path = std::env::var_os("PRIVCRAB_RESOLV")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/resolv.conf"));
+    let mut resolv_error = None;
+    let servers = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(audit::resolv_nameservers(&text)),
+        Err(err) => {
+            resolv_error = Some(format!("could not read {}: {err}", path.display()));
+            None
+        }
+    };
+    if json {
+        let report = serde_json::json!({
+            "hostname": host,
+            "backups": {
+                "mac": &state.mac,
+                "hostname": &state.hostname,
+                "hosts": state.hosts.is_some(),
+                "dns": &state.dns,
+            },
+            "firewall": {
+                "strict": strict,
+                "guard": guard,
+            },
+            "nameservers": servers,
+            "resolv_error": resolv_error,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).context("serialize status report")?
+        );
+        return Ok(());
+    }
     println!(
         "{}",
         note(&format!("hostname: {}", bold_turquoise(&host)))
     );
-    let state = wrap("status", backup::load())?;
     match &state.mac {
         Some(saved) => println!(
             "{}",
@@ -911,31 +976,24 @@ fn run_status() -> anyhow::Result<()> {
         }
         None => println!("{}", ok("no dns backup pending")),
     }
-    if firewall::strict_active() {
+    if strict {
         println!("{}", ok("strict killswitch is active"));
     } else {
         println!("{}", note("strict killswitch is not active"));
     }
-    if firewall::guard_active() {
+    if guard {
         println!("{}", warn("transient leak guard is active"));
     }
-    let path = std::env::var_os("PRIVCRAB_RESOLV")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/resolv.conf"));
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let servers = audit::resolv_nameservers(&text);
-            if servers.is_empty() {
-                println!("{}", warn("no nameserver configured"));
-            } else {
-                for server in servers {
-                    println!("{}", note(&format!("nameserver: {}", green(&server))));
-                }
+    match servers {
+        Some(servers) if !servers.is_empty() => {
+            for server in servers {
+                println!("{}", note(&format!("nameserver: {}", green(&server))));
             }
         }
-        Err(err) => println!(
+        Some(_) => println!("{}", warn("no nameserver configured")),
+        None => println!(
             "{}",
-            warn(&format!("could not read {}: {err}", path.display()))
+            warn(resolv_error.as_deref().unwrap_or("resolver config unavailable"))
         ),
     }
     Ok(())
@@ -965,16 +1023,23 @@ fn run_dhcp(action: DhcpAction) -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_audit(offline: bool) -> anyhow::Result<()> {
+fn run_audit(offline: bool, json: bool) -> anyhow::Result<()> {
     if !offline {
         return Err(anyhow::anyhow!("audit only runs offline, pass --offline"));
     }
     let report = wrap("audit", audit::inspect())?;
-    audit::print(&report);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).context("serialize audit report")?
+        );
+    } else {
+        audit::print(&report);
+    }
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_audit(_offline: bool) -> anyhow::Result<()> {
+fn run_audit(_offline: bool, _json: bool) -> anyhow::Result<()> {
     Err(anyhow::anyhow!("audit is only available on Linux"))
 }
