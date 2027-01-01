@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{state_path, State};
 use crate::error::BackupError;
@@ -140,6 +140,27 @@ fn save_json(path: &Path, json: &str) -> Result<(), BackupError> {
 
 pub fn update<F: FnOnce(&mut State)>(change: F) -> Result<(), BackupError> {
     update_at(&state_path(), change)
+}
+
+pub fn sibling_path(ext: &str) -> PathBuf {
+    state_path().with_extension(ext)
+}
+
+pub fn write_private(path: &Path, text: &str) -> Result<(), BackupError> {
+    if let Some(dir) = path.parent() {
+        ensure_dir(dir).map_err(BackupError::WriteFailed)?;
+    }
+    let tmp = path.with_extension("tmp");
+    if let Err(err) = write_tmp(&tmp, text.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(BackupError::WriteFailed(err));
+    }
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        BackupError::WriteFailed(err)
+    })?;
+    chown_if_sudo(path);
+    Ok(())
 }
 
 pub fn update_at<F: FnOnce(&mut State)>(path: &Path, change: F) -> Result<(), BackupError> {

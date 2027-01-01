@@ -452,6 +452,8 @@ sudo privcrab mac restore --iface wlan0
 | `--min-secs N`   | Minimum seconds between rotations (default 600).                                       |
 | `--max-secs N`   | Upper bound in seconds between rotations (default 1800).                               |
 | `--background`   | Detach and keep rotating after the command exits.                                      |
+| `--stop`         | Stop a running rotation after waiting for the process to exit.                         |
+| `--status`       | Show whether rotation is running, with its pid and interface.                          |
 
 ![DNS PRIVACY](https://img.shields.io/badge/03-DNS%20PRIVACY-36B878?style=flat-square)
 
@@ -645,6 +647,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - embedded dns forwarder: doh and dot now work without `systemd-resolved`. the binary re-executes itself as a local 127.0.0.1:53 hickory forwarder, points `/etc/resolv.conf` at loopback and locks it with `chattr +i`. on `systemd-resolved` systems doh uses the same forwarder through `resolvectl`, while dot uses native DNS-over-TLS.
 - jittered mac rotation: added `privcrab mac rotate` with randomized intervals between `--min-secs` and `--max-secs`, plus `--background` detached mode. rotation also arms the leak guard.
 - `/etc/hosts` sync: `hostname randomize` now rewrites the `127.0.1.1` line in `/etc/hosts` and `hostname restore` puts the original file back.
+- mac rotation lifecycle: rotation now claims a pid file next to the state file, refuses a second instance, removes it on exit, and supports `mac rotate --status` and `--stop` with sigterm to sigkill escalation.
 - custom dns provider: `dns set` and `dns proxy` accept `--provider custom` together with `--doh-url`, `--doh-port`, `--dot-host`, `--dot-port` and `--ip`, and the local forwarder child receives the same endpoint details.
 - doctor command: added `privcrab doctor` with optional `--json` to report required capabilities, firewall and resolver tools, conflicting managers, avahi and the active state path.
 - json output: `status`, `audit` and `leak test` accept `--json` and skip the banner for machine readable output.

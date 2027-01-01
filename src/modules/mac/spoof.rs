@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -41,7 +43,105 @@ pub fn rotation_delay(min: Duration, max: Duration) -> Duration {
     Duration::from_secs(rng.gen_range(low..=high))
 }
 
+fn parse_rotation_pid(text: &str) -> Option<(i32, String)> {
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim().parse::<i32>().ok()?;
+    if pid <= 0 {
+        return None;
+    }
+    let iface = lines.next().unwrap_or_default().trim().to_string();
+    Some((pid, iface))
+}
+
+fn is_rotate_process(pid: i32) -> bool {
+    fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            text.contains("privcrab") && text.contains("rotate")
+        })
+        .unwrap_or(false)
+}
+
+fn process_alive(pid: i32) -> bool {
+    let result = unsafe { libc::kill(pid, 0) };
+    if result != 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => text
+            .rsplit_once(')')
+            .map(|(_, rest)| !rest.trim_start().starts_with('Z'))
+            .unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
+fn wait_for_exit(pid: i32, rounds: usize) -> bool {
+    for _ in 0..rounds {
+        if !process_alive(pid) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    !process_alive(pid)
+}
+
+pub fn rotation_status() -> Option<(i32, String)> {
+    let text = fs::read_to_string(backup::sibling_path("rotate.pid")).ok()?;
+    let (pid, iface) = parse_rotation_pid(&text)?;
+    if !is_rotate_process(pid) {
+        return None;
+    }
+    Some((pid, iface))
+}
+
+pub fn stop_rotation() -> Result<bool, MacError> {
+    let path = backup::sibling_path("rotate.pid");
+    let Some((pid, _)) = rotation_status() else {
+        let _ = fs::remove_file(&path);
+        return Ok(false);
+    };
+    let term = unsafe { libc::kill(pid, libc::SIGTERM) };
+    if term != 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            return Err(MacError::RotationStop(err));
+        }
+    }
+    if !wait_for_exit(pid, 20) {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        if !wait_for_exit(pid, 20) {
+            return Err(MacError::RotationStop(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "rotation did not exit",
+            )));
+        }
+    }
+    let _ = fs::remove_file(&path);
+    Ok(true)
+}
+
+struct RotationClaim(PathBuf);
+
+impl Drop for RotationClaim {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub async fn rotate(iface: &str, min: Duration, max: Duration) -> Result<(), MacError> {
+    if let Some((pid, _)) = rotation_status() {
+        return Err(MacError::RotationActive(pid));
+    }
+    let pid_path = backup::sibling_path("rotate.pid");
+    let _ = fs::remove_file(&pid_path);
+    backup::write_private(
+        &pid_path,
+        &format!("{}\n{}\n", std::process::id(), iface),
+    )?;
+    let _claim = RotationClaim(pid_path);
     loop {
         let target = oui::random_mac();
         let guard = match firewall::arm_guard(&[]) {
@@ -231,4 +331,20 @@ fn write_mac<L: Link>(
         }
     }
     Err(MacError::HwaddrMismatch { expected, actual })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_pid_file_parses_pid_and_interface() {
+        assert_eq!(
+            parse_rotation_pid("4321\nwlan0\n"),
+            Some((4321, "wlan0".to_string()))
+        );
+        assert_eq!(parse_rotation_pid("0\nwlan0\n"), None);
+        assert_eq!(parse_rotation_pid("nope\nwlan0\n"), None);
+        assert_eq!(parse_rotation_pid(""), None);
+    }
 }

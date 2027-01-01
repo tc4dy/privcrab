@@ -196,6 +196,10 @@ pub enum MacAction {
         max_secs: u64,
         #[arg(long, help = "Detach and keep rotating after this command exits")]
         background: bool,
+        #[arg(long, help = "Stop a running rotation")]
+        stop: bool,
+        #[arg(long, help = "Show whether rotation is running")]
+        status: bool,
     },
     #[command(about = "Put the saved MAC address back")]
     Restore {
@@ -421,8 +425,13 @@ impl Command {
             Command::Leak { .. } => Need::None,
             Command::Mac { action } => match action {
                 MacAction::ListVendors | MacAction::ListInterfaces => Need::None,
-                MacAction::Spoof { .. } | MacAction::Restore { .. } | MacAction::Rotate { .. } => {
-                    Need::NetAdmin
+                MacAction::Spoof { .. } | MacAction::Restore { .. } => Need::NetAdmin,
+                MacAction::Rotate { stop, status, .. } => {
+                    if *stop || *status {
+                        Need::None
+                    } else {
+                        Need::NetAdmin
+                    }
                 }
             },
             Command::Dns { action } => match action {
@@ -581,7 +590,34 @@ fn run_mac(action: MacAction) -> anyhow::Result<()> {
             min_secs,
             max_secs,
             background,
+            stop,
+            status,
         } => {
+            if stop && status {
+                return Err(anyhow::anyhow!("choose either --stop or --status"));
+            }
+            if stop {
+                if wrap("rotate stop", spoof::stop_rotation())? {
+                    println!("{}", ok("mac rotation stopped"));
+                } else {
+                    println!("{}", warn("mac rotation is not running"));
+                }
+                return Ok(());
+            }
+            if status {
+                match spoof::rotation_status() {
+                    Some((pid, iface)) => println!(
+                        "{}",
+                        note(&format!(
+                            "mac rotation running for {} (pid {})",
+                            bold_turquoise(&iface),
+                            bold_purple(&pid.to_string())
+                        ))
+                    ),
+                    None => println!("{}", note("mac rotation is not running")),
+                }
+                return Ok(());
+            }
             if min_secs == 0 || max_secs < min_secs {
                 return Err(anyhow::anyhow!(
                     "invalid interval: min must be >= 1 and upper bound >= min"
@@ -591,7 +627,7 @@ fn run_mac(action: MacAction) -> anyhow::Result<()> {
             warn_about_conflicts(&iface);
             if background {
                 let exe = std::env::current_exe()?;
-                let child = std::process::Command::new(exe)
+                let mut child = std::process::Command::new(exe)
                     .args([
                         "mac",
                         "rotate",
@@ -606,18 +642,30 @@ fn run_mac(action: MacAction) -> anyhow::Result<()> {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()?;
-                println!(
-                    "{}",
-                    ok(&format!(
-                        "rotation started in background, pid {}",
-                        bold_purple(&child.id().to_string())
-                    ))
-                );
-                println!(
-                    "{}",
-                    note("stop with pkill -f 'privcrab mac rotate' when not using a service unit")
-                );
-                return Ok(());
+                for _ in 0..40 {
+                    if let Some((pid, _)) = spoof::rotation_status() {
+                        if pid == child.id() as i32 {
+                            println!(
+                                "{}",
+                                ok(&format!(
+                                    "rotation started in background, pid {}",
+                                    bold_purple(&pid.to_string())
+                                ))
+                            );
+                            println!("{}", note("stop with: privcrab mac rotate --stop"));
+                            return Ok(());
+                        }
+                    }
+                    if let Ok(Some(exit)) = child.try_wait() {
+                        return Err(anyhow::anyhow!(
+                            "rotation exited before starting: {exit}"
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow::anyhow!("rotation did not start in background"));
             }
             let min = Duration::from_secs(min_secs);
             let max = Duration::from_secs(max_secs);

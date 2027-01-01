@@ -61,6 +61,10 @@ pub enum MacError {
     HwaddrMismatch { expected: String, actual: String },
     #[error("saved MAC for {0} must be restored first")]
     BackupPending(String),
+    #[error("mac rotation is already running (pid {0})")]
+    RotationActive(i32),
+    #[error("could not stop mac rotation")]
+    RotationStop(#[source] io::Error),
     #[error(transparent)]
     Backup(#[from] BackupError),
 }
