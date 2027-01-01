@@ -53,7 +53,7 @@ pub async fn answer(resolver: &TokioAsyncResolver, request: &[u8]) -> Option<Vec
     response.set_recursion_available(true);
     response.set_checking_disabled(incoming.checking_disabled());
     response.add_query(query);
-    if let Some(edns) = incoming.edns() {
+    if let Some(edns) = incoming.extensions() {
         let mut reply_edns = Edns::new();
         reply_edns.set_version(0);
         reply_edns.set_max_payload(4096);
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(parsed.id(), 0x4242);
         assert_eq!(parsed.response_code(), ResponseCode::ServFail);
         assert!(parsed.checking_disabled());
-        assert_eq!(parsed.edns().map(Edns::max_payload), Some(4096));
+        assert_eq!(parsed.extensions().as_ref().map(Edns::max_payload), Some(4096));
     }
 
     #[test]
@@ -224,6 +224,6 @@ mod tests {
         let reply = tokio_test::block_on(answer(&resolver, &request)).expect("reply");
         let parsed = Message::from_vec(&reply).expect("decoded reply");
         assert_eq!(u16::from(parsed.response_code()), 16);
-        assert_eq!(parsed.edns().map(Edns::version), Some(0));
+        assert_eq!(parsed.extensions().as_ref().map(Edns::version), Some(0));
     }
 }
