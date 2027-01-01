@@ -571,7 +571,7 @@ privcrab probe status --iface wlan0
 - `hostname randomize` rewrites the `127.0.1.1` line in `/etc/hosts` and keeps the original file in state; `hostname restore` puts it back.
 - State is written atomically with mode `0600` and in-memory JSON/DNS backup buffers are zeroized before returning; the local proxy validates `/proc/<pid>/cmdline` before sending a signal. `PRIVCRAB_STATE` and `PRIVCRAB_RESOLV` override the state and `resolv.conf` paths for isolated testing.
 - Hooks and service templates for NetworkManager, dhcpcd, systemd, resume, runit and OpenRC live in `contrib/` (see `contrib/readme.md`). The systemd unit can also be installed with `privcrab service install --iface wlan0`.
-- `install.sh` supports apt, dnf, pacman, zypper, xbps (Void), apk (Alpine) and emerge (Gentoo). CI runs `cargo-audit`, `cargo-deny` with `deny.toml`, strict clippy and root namespace integration tests, publishes a statically linked `x86_64-unknown-linux-musl` binary with SHA256 sums, Sigstore signatures and optional GPG signing.
+- `install.sh` supports apt, dnf, pacman, zypper, xbps (Void), apk (Alpine) and emerge (Gentoo). CI runs `cargo check`, strict clippy and the test suite on ubuntu with `libpcap-dev`; the namespace integration tests run when root is available.
 
 Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND_SERVICE` for the local forwarder on port 53 and write access to `/etc/resolv.conf`; `hostname randomize/restore` need `CAP_SYS_ADMIN` and write access to `/etc/hostname` and `/etc/hosts`. Both drop effective and permitted capabilities before exiting. MAC, kill-switch and rotation commands need `CAP_NET_ADMIN`; `probe start` also needs `CAP_NET_RAW`. `ipv6`, `ttl`, `dhcp reset` and `service` commands need root; `audit --offline` needs no privileges.
 
@@ -635,7 +635,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - offline audit: added `privcrab audit --offline` to inspect `/proc/net` sockets, routes, `/etc/resolv.conf` and sysctl values without sending packets.
 - lifecycle hooks: added NetworkManager dispatcher, dhcpcd hook, systemd resume and rotation units, runit and OpenRC service templates under `contrib/`.
 - distro support: `install.sh` now handles xbps (Void), apk (Alpine) and emerge (Gentoo) in addition to apt, dnf, pacman and zypper, mapping each tool to the right package names.
-- static musl releases: ci builds an `x86_64-unknown-linux-musl` binary and publishes it with SHA256 sums, Sigstore signature/bundle and optional GPG signature.
+- ci: the workflow runs `cargo check`, strict clippy and the test suite on ubuntu with `libpcap-dev` installed.
 
 **changed**
 
@@ -646,7 +646,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - dns proxy: upstream requests now enable edns0 and replies keep the opt record and checking disabled flag, with badvers returned for unsupported edns versions.
 - validation: service install rejects invalid interface names before touching `/etc`, and `mac rotate` validates its interval options.
 - dependencies: added `hickory-proto` and `caps`. bumped version to 0.1.4.
-- ci: added `cargo-audit`, `cargo-deny` with `deny.toml`, strict clippy, root namespace integration job, static musl build and release signing workflow.
+- ci: added strict clippy and tests to the workflow, with the namespace integration tests skipping when root is not available.
 - tests: added hardening tests and namespace tests for mac roundtrip, dns rollback, audit and corrupt state handling.
 
 **fixed**
