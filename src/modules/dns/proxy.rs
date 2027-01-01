@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
+use hickory_proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
 use hickory_resolver::error::ResolveErrorKind;
 use hickory_resolver::TokioAsyncResolver;
@@ -33,6 +33,7 @@ pub fn build_resolver(provider: &Provider, protocol: Protocol) -> TokioAsyncReso
     let mut opts = ResolverOpts::default();
     opts.timeout = UPSTREAM_TIMEOUT;
     opts.attempts = 2;
+    opts.edns0 = true;
     TokioAsyncResolver::tokio(config, opts)
 }
 
@@ -50,7 +51,19 @@ pub async fn answer(resolver: &TokioAsyncResolver, request: &[u8]) -> Option<Vec
     response.set_op_code(OpCode::Query);
     response.set_recursion_desired(incoming.recursion_desired());
     response.set_recursion_available(true);
+    response.set_checking_disabled(incoming.checking_disabled());
     response.add_query(query);
+    if let Some(edns) = incoming.edns() {
+        let mut reply_edns = Edns::new();
+        reply_edns.set_version(0);
+        reply_edns.set_max_payload(4096);
+        if edns.version() != 0 {
+            response.set_response_code(ResponseCode::BADVERS);
+            response.set_edns(reply_edns);
+            return response.to_vec().ok();
+        }
+        response.set_edns(reply_edns);
+    }
     match resolver.lookup(name, record_type).await {
         Ok(found) => {
             for record in found.records() {
@@ -147,5 +160,70 @@ async fn handle_tcp(resolver: TokioAsyncResolver, mut stream: TcpStream) -> std:
         if !matches!(written, Ok(Ok(()))) {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::str::FromStr;
+
+    use hickory_proto::op::Query;
+    use hickory_proto::rr::{Name, RecordType};
+    use hickory_resolver::config::NameServerConfigGroup;
+
+    fn resolver_that_fails() -> TokioAsyncResolver {
+        let servers = NameServerConfigGroup::from_ips_clear(
+            &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            1,
+            false,
+        );
+        let config = ResolverConfig::from_parts(None, Vec::new(), servers);
+        let mut opts = ResolverOpts::default();
+        opts.timeout = Duration::from_millis(50);
+        opts.attempts = 1;
+        opts.use_hosts_file = false;
+        TokioAsyncResolver::tokio(config, opts)
+    }
+
+    fn query_with_edns(version: u8) -> Vec<u8> {
+        let mut message = Message::new();
+        message.set_id(0x4242);
+        message.set_message_type(MessageType::Query);
+        message.set_op_code(OpCode::Query);
+        message.set_recursion_desired(true);
+        message.set_checking_disabled(true);
+        message.add_query(Query::query(
+            Name::from_str("example.test.").expect("name"),
+            RecordType::A,
+        ));
+        let mut edns = Edns::new();
+        edns.set_version(version);
+        edns.set_max_payload(1232);
+        message.set_edns(edns);
+        message.to_vec().expect("encoded query")
+    }
+
+    #[test]
+    fn answer_preserves_edns_and_checking_disabled_on_failure() {
+        let request = query_with_edns(0);
+        let reply = tokio_test::block_on(answer(&resolver_that_fails(), &request)).expect("reply");
+        let parsed = Message::from_vec(&reply).expect("decoded reply");
+        assert_eq!(parsed.id(), 0x4242);
+        assert_eq!(parsed.response_code(), ResponseCode::ServFail);
+        assert!(parsed.checking_disabled());
+        assert_eq!(parsed.edns().map(Edns::max_payload), Some(4096));
+    }
+
+    #[test]
+    fn answer_rejects_unsupported_edns_version() {
+        let request = query_with_edns(1);
+        let resolver =
+            TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
+        let reply = tokio_test::block_on(answer(&resolver, &request)).expect("reply");
+        let parsed = Message::from_vec(&reply).expect("decoded reply");
+        assert_eq!(u16::from(parsed.response_code()), 16);
+        assert_eq!(parsed.edns().map(Edns::version), Some(0));
     }
 }

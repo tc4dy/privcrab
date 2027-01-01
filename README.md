@@ -639,6 +639,7 @@ Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP
 - randomness: mac and hostname generation moved from `thread_rng` to `OsRng`.
 - state handling: `state.json` is written atomically with mode `0600`, sensitive json and dns backup buffers are zeroized, and `PRIVCRAB_STATE` / `PRIVCRAB_RESOLV` override paths for isolated tests. proxy pid handling validates `/proc/<pid>/cmdline` before signalling.
 - verification: local dns forwarder now answers tcp queries in addition to udp, so clients retrying over tcp no longer get dropped.
+- dns proxy: upstream requests now enable edns0 and replies keep the opt record and checking disabled flag, with badvers returned for unsupported edns versions.
 - validation: service install rejects invalid interface names before touching `/etc`, and `mac rotate` validates its interval options.
 - dependencies: added `hickory-proto` and `caps`. bumped version to 0.1.4.
 - ci: added `cargo-audit`, `cargo-deny` with `deny.toml`, strict clippy, root namespace integration job, static musl build and release signing workflow.
