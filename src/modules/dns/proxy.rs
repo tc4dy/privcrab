@@ -170,7 +170,7 @@ mod tests {
     use std::str::FromStr;
 
     use hickory_proto::op::Query;
-    use hickory_proto::rr::{Name, RecordType};
+    use hickory_proto::rr::{rdata::A, Name, RData, Record, RecordType};
     use hickory_resolver::config::NameServerConfigGroup;
 
     fn resolver_that_fails() -> TokioAsyncResolver {
@@ -203,6 +203,72 @@ mod tests {
         edns.set_max_payload(1232);
         message.set_edns(edns);
         message.to_vec().expect("encoded query")
+    }
+
+    #[test]
+    fn tcp_query_roundtrip_reaches_upstream() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let upstream = UdpSocket::bind("127.0.0.1:0").await.expect("upstream");
+            let upstream_addr = upstream.local_addr().expect("upstream addr");
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                let (len, peer) = upstream.recv_from(&mut buf).await.expect("query");
+                let incoming = Message::from_vec(&buf[..len]).expect("query decode");
+                let mut reply = Message::new();
+                reply.set_id(incoming.id());
+                reply.set_message_type(MessageType::Response);
+                reply.set_op_code(OpCode::Query);
+                reply.set_recursion_desired(true);
+                reply.set_recursion_available(true);
+                reply.add_query(incoming.queries()[0].clone());
+                reply.add_answer(Record::from_rdata(
+                    Name::from_str("example.test.").expect("name"),
+                    60,
+                    RData::A(A::new(1, 2, 3, 4)),
+                ));
+                let data = reply.to_vec().expect("reply encode");
+                upstream.send_to(&data, peer).await.expect("send reply");
+            });
+            let servers = NameServerConfigGroup::from_ips_clear(
+                &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                upstream_addr.port(),
+                false,
+            );
+            let config = ResolverConfig::from_parts(None, Vec::new(), servers);
+            let mut opts = ResolverOpts::default();
+            opts.timeout = Duration::from_millis(500);
+            opts.attempts = 1;
+            opts.use_hosts_file = false;
+            let resolver = TokioAsyncResolver::tokio(config, opts);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            let proxy_addr = listener.local_addr().expect("proxy addr");
+            tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let _ = handle_tcp(resolver, stream).await;
+            });
+            let mut client = TcpStream::connect(proxy_addr).await.expect("client");
+            let request = query_with_edns(0);
+            client
+                .write_all(&(request.len() as u16).to_be_bytes())
+                .await
+                .expect("size");
+            client.write_all(&request).await.expect("query bytes");
+            let mut size = [0u8; 2];
+            client.read_exact(&mut size).await.expect("reply size");
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes(size))];
+            client.read_exact(&mut body).await.expect("reply bytes");
+            let parsed = Message::from_vec(&body).expect("reply decode");
+            assert_eq!(parsed.response_code(), ResponseCode::NoError);
+            assert!(parsed.answers().iter().any(|record| {
+                matches!(record.data(), Some(RData::A(address)) if address.0 == Ipv4Addr::new(1, 2, 3, 4))
+            }));
+        });
     }
 
     #[test]

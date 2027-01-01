@@ -672,4 +672,5 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - mac guard: a failed spoof now leaves the interface guard armed so it retries restoring the link state, and the backup is only released when the address is unchanged.
 - service remove: restoring the mac address now actually runs when the unit is removed.
 - dns mode switch: switching between doh and dot on `systemd-resolved` keeps the saved proxy flag accurate and stops the local forwarder when moving to native dot.
+- tests: added unit tests for the local proxy tcp roundtrip, edns handling, pid placement and file mode preservation alongside the existing integration tests.
 - clippy and tests: fixed unused imports and updated the version test for 0.1.4.
