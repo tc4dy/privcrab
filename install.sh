@@ -29,6 +29,9 @@ as_root() {
 pkg_for() {
     case "$PM:$1" in
         pacman:cargo) echo rust ;;
+        emerge:cargo) echo dev-lang/rust-bin ;;
+        emerge:cc) echo sys-devel/gcc ;;
+        emerge:pcap) echo net-libs/libpcap ;;
         *:cargo) echo cargo ;;
         *:cc) echo gcc ;;
         *:git) echo git ;;
@@ -45,6 +48,9 @@ install_pkg() {
         dnf) as_root dnf install -y "$1" ;;
         pacman) as_root pacman -S --noconfirm --needed "$1" ;;
         zypper) as_root zypper --non-interactive install "$1" ;;
+        xbps) as_root xbps-install -Sy "$1" ;;
+        apk) as_root apk add --no-cache "$1" ;;
+        emerge) as_root emerge --noreplace "$1" ;;
         *) return 1 ;;
     esac
 }
@@ -52,7 +58,7 @@ install_pkg() {
 get_pkg() {
     local pkg
     if [ -z "$PM" ]; then
-        echo "[>] no supported package manager found (apt, dnf, pacman, zypper)" >&2
+        echo "[>] no supported package manager found (apt, dnf, pacman, zypper, xbps, apk, emerge)" >&2
         echo "[>] install '$1' manually and run this script again" >&2
         exit 1
     fi
@@ -103,9 +109,12 @@ if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
     fail "run as root or install sudo"
 fi
 
-for candidate in apt-get dnf pacman zypper; do
+for candidate in apt-get dnf pacman zypper xbps-install apk emerge; do
     if command -v "$candidate" >/dev/null 2>&1; then
-        PM="$candidate"
+        case "$candidate" in
+            xbps-install) PM="xbps" ;;
+            *) PM="$candidate" ;;
+        esac
         break
     fi
 done

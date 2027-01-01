@@ -633,7 +633,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - `/etc/hosts` sync: `hostname randomize` now rewrites the `127.0.1.1` line in `/etc/hosts` and `hostname restore` puts the original file back.
 - offline audit: added `privcrab audit --offline` to inspect `/proc/net` sockets, routes, `/etc/resolv.conf` and sysctl values without sending packets.
 - lifecycle hooks: added NetworkManager dispatcher, dhcpcd hook, systemd resume and rotation units, runit and OpenRC service templates under `contrib/`.
-- distro support: `install.sh` now handles xbps (Void), apk (Alpine) and emerge (Gentoo) in addition to apt, dnf, pacman and zypper.
+- distro support: `install.sh` now handles xbps (Void), apk (Alpine) and emerge (Gentoo) in addition to apt, dnf, pacman and zypper, mapping each tool to the right package names.
 - static musl releases: ci builds an `x86_64-unknown-linux-musl` binary and publishes it with SHA256 sums, Sigstore signature/bundle and optional GPG signature.
 
 **changed**
