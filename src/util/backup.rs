@@ -35,12 +35,45 @@ pub fn save(state: &State) -> Result<(), BackupError> {
 }
 
 pub fn save_to(path: &Path, state: &State) -> Result<(), BackupError> {
+    let _lock = lock_store(path)?;
+    save_to_unlocked(path, state)
+}
+
+fn save_to_unlocked(path: &Path, state: &State) -> Result<(), BackupError> {
     let mut json = state
         .to_json()
         .map_err(|err| BackupError::Corrupt(err.to_string()))?;
     let outcome = save_json(path, &json);
     json.zeroize();
     outcome
+}
+
+#[cfg(target_os = "linux")]
+fn lock_store(path: &Path) -> Result<Option<File>, BackupError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        ensure_dir(dir).map_err(BackupError::WriteFailed)?;
+    }
+    let lock_path = path.with_extension("json.lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(BackupError::WriteFailed)?;
+    chown_if_sudo(&lock_path);
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if locked != 0 {
+        return Err(BackupError::WriteFailed(io::Error::last_os_error()));
+    }
+    Ok(Some(file))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lock_store(_path: &Path) -> Result<Option<File>, BackupError> {
+    Ok(None)
 }
 
 fn chown_if_sudo(path: &Path) {
@@ -110,9 +143,10 @@ pub fn update<F: FnOnce(&mut State)>(change: F) -> Result<(), BackupError> {
 }
 
 pub fn update_at<F: FnOnce(&mut State)>(path: &Path, change: F) -> Result<(), BackupError> {
+    let _lock = lock_store(path)?;
     let mut state = load_from(path)?;
     change(&mut state);
-    save_to(path, &state)
+    save_to_unlocked(path, &state)
 }
 
 fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
