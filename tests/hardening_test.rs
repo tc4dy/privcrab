@@ -184,6 +184,12 @@ fn hosts_line_is_replaced_in_place_and_appended_when_absent() {
     let once = rewrite_hosts_line(&updated, "second-name");
     assert_eq!(once.matches("127.0.1.1").count(), 1);
     assert!(once.contains("second-name"));
+    let duplicated = "127.0.0.1 localhost\n127.0.1.1\toldbox oldbox.local\n127.0.1.1\tstale\n";
+    let cleaned = rewrite_hosts_line(duplicated, "quiet-node-a3f2");
+    assert_eq!(
+        cleaned,
+        "127.0.0.1 localhost\n127.0.1.1\tquiet-node-a3f2\n"
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub fn rewrite_hosts_line(contents: &str, hostname: &str) -> String {
             let indent = &line[..line.len() - trimmed.len()];
             out.push(format!("{indent}{HOSTS_LOCAL_IP}\t{hostname}"));
             found = true;
-        } else {
+        } else if !is_local {
             out.push(line.to_string());
         }
     }
