@@ -27,13 +27,13 @@ pub async fn start(iface: &str) -> Result<(), ProbeError> {
     check_name(iface)?;
     enter_monitor(iface)?;
     println!("[*] probe blocker running on {iface}, press Ctrl-C to stop");
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop_flag);
     let name = iface.to_string();
     let mut worker = tokio::task::spawn_blocking(move || run_loop(&name, &flag));
     let joined = tokio::select! {
         signal = tokio::signal::ctrl_c() => {
-            stop.store(true, Ordering::Relaxed);
+            stop_flag.store(true, Ordering::Relaxed);
             signal.map_err(ProbeError::Signal)?;
             worker.await
         }
