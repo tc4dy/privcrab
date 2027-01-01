@@ -350,7 +350,7 @@ $ privcrab leak test
    privcrab
    Network privacy hardening toolkit
 ──────────────────────────────────────────────
-   v0.1.3 | github.com/tc4dy
+   v0.1.4 | github.com/tc4dy
 
 [+] ipv4: 93.88.156.41
 [-] ipv6 not reachable
@@ -367,7 +367,7 @@ $ sudo privcrab mac spoof --iface wlan0 --vendor Intel
    privcrab
    Network privacy hardening toolkit
 ──────────────────────────────────────────────
-   v0.1.3 | github.com/tc4dy
+   v0.1.4 | github.com/tc4dy
 
 [+] wlan0 is now 3c:a9:f4:aa:bb:cc
 [*] action completed
@@ -618,7 +618,7 @@ Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP
 
 ## Changelog
 
-### v0.1.3
+### v0.1.4
 
 **added**
 
@@ -638,8 +638,9 @@ Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP
 - privilege model: `dns set/restore` and `hostname randomize/restore` now require `CAP_SYS_ADMIN` instead of plain root and drop effective and permitted capabilities after finishing. mac, kill-switch and rotation commands require `CAP_NET_ADMIN`; ipv6, ttl, dhcp and service commands require root.
 - randomness: mac and hostname generation moved from `thread_rng` to `OsRng`.
 - state handling: `state.json` is written atomically with mode `0600`, sensitive json and dns backup buffers are zeroized, and `PRIVCRAB_STATE` / `PRIVCRAB_RESOLV` override paths for isolated tests. proxy pid handling validates `/proc/<pid>/cmdline` before signalling.
+- verification: local dns forwarder now answers tcp queries in addition to udp, so clients retrying over tcp no longer get dropped.
 - validation: service install rejects invalid interface names before touching `/etc`, and `mac rotate` validates its interval options.
-- dependencies: added `hickory-proto` and `caps`. bumped version to 0.1.3.
+- dependencies: added `hickory-proto` and `caps`. bumped version to 0.1.4.
 - ci: added `cargo-audit`, `cargo-deny` with `deny.toml`, strict clippy, root namespace integration job, static musl build and release signing workflow.
 - tests: added hardening tests and namespace tests for mac roundtrip, dns rollback, audit and corrupt state handling.
 
@@ -648,4 +649,6 @@ Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP
 - dns fallback: removed the silent plaintext fallback for doh on `systemd-resolved` setups and the plaintext dot path on non-resolved systems; encrypted protocols now stay encrypted end to end.
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
-- clippy and tests: fixed unused imports and updated the version test for 0.1.3.
+- service remove: restoring the mac address now actually runs when the unit is removed.
+- dns mode switch: switching between doh and dot on `systemd-resolved` keeps the saved proxy flag accurate and stops the local forwarder when moving to native dot.
+- clippy and tests: fixed unused imports and updated the version test for 0.1.4.
