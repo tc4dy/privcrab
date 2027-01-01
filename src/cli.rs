@@ -163,7 +163,7 @@ pub enum KillswitchAction {
     On {
         #[arg(long = "allow-iface", help = "Additional interface to allow through the kill-switch")]
         allow_iface: Vec<String>,
-        #[arg(long, help = "Allow private IPv4 and IPv6 LAN ranges through the kill-switch")]
+        #[arg(long, help = "Allow private LAN ranges through the kill-switch")]
         allow_lan: bool,
     },
     #[command(about = "Remove the strict kill-switch ruleset")]
