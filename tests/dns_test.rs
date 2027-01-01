@@ -1,14 +1,16 @@
 #![cfg(target_os = "linux")]
 
-use privcrab::modules::dns::providers::{find, PROVIDERS};
+use std::process::Command;
+
+use privcrab::modules::dns::providers::{find, providers};
 use privcrab::modules::dns::{
     kind_of, parse_default_iface, parse_dns_key, render_resolv, Protocol, ResolvKind,
 };
 
 #[test]
 fn provider_list_is_complete() {
-    assert_eq!(PROVIDERS.len(), 3);
-    let mut names: Vec<&str> = PROVIDERS.iter().map(|provider| provider.name).collect();
+    assert_eq!(providers().len(), 3);
+    let mut names: Vec<&str> = providers().iter().map(|provider| provider.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
     assert_eq!(names, vec!["cloudflare", "nextdns", "quad9"]);
@@ -16,11 +18,12 @@ fn provider_list_is_complete() {
 
 #[test]
 fn provider_entries_are_usable() {
-    for provider in PROVIDERS.iter() {
+    for provider in providers().iter() {
         assert!(provider.doh_url.starts_with("https://"));
         assert!(!provider.doh_host().is_empty());
         assert!(!provider.doh_host().contains('/'));
         assert!(!provider.dot_host.is_empty());
+        assert_eq!(provider.doh_port, 443);
         assert_eq!(provider.dot_port, 853);
         assert!(!provider.ips.is_empty());
     }
@@ -34,11 +37,11 @@ fn provider_hosts_match_expected_values() {
         Some("cloudflare-dns.com")
     );
     assert_eq!(
-        cloudflare.map(|provider| provider.dot_host),
+        cloudflare.map(|provider| provider.dot_host.as_str()),
         Some("one.one.one.one")
     );
     assert_eq!(
-        find("quad9").map(|provider| provider.dot_host),
+        find("quad9").map(|provider| provider.dot_host.as_str()),
         Some("dns.quad9.net")
     );
 }
@@ -73,7 +76,7 @@ fn resolv_contents_are_rendered() {
         panic!("cloudflare missing");
     };
     assert_eq!(
-        render_resolv(provider.ips),
+        render_resolv(&provider.ips),
         "nameserver 1.1.1.1\nnameserver 1.0.0.1\noptions edns0\n"
     );
 }
@@ -111,4 +114,37 @@ fn network_manager_dns_key_is_parsed() {
 fn protocol_labels_are_stable() {
     assert_eq!(Protocol::Doh.label(), "DoH");
     assert_eq!(Protocol::Dot.label(), "DoT");
+}
+
+#[test]
+fn custom_provider_requires_endpoint_details() {
+    let doh = Command::new(env!("CARGO_BIN_EXE_privcrab"))
+        .args([
+            "dns", "proxy", "--provider", "custom", "--protocol", "doh", "--ip", "127.0.0.1",
+            "--port", "0",
+        ])
+        .output()
+        .expect("run privcrab");
+    assert!(!doh.status.success());
+    assert!(String::from_utf8_lossy(&doh.stderr).contains("--doh-url"));
+
+    let dot = Command::new(env!("CARGO_BIN_EXE_privcrab"))
+        .args([
+            "dns", "proxy", "--provider", "custom", "--protocol", "dot", "--ip", "127.0.0.1",
+            "--port", "0",
+        ])
+        .output()
+        .expect("run privcrab");
+    assert!(!dot.status.success());
+    assert!(String::from_utf8_lossy(&dot.stderr).contains("--dot-host"));
+
+    let ip = Command::new(env!("CARGO_BIN_EXE_privcrab"))
+        .args([
+            "dns", "proxy", "--provider", "custom", "--protocol", "doh", "--doh-url",
+            "https://dns.example/dns-query", "--port", "0",
+        ])
+        .output()
+        .expect("run privcrab");
+    assert!(!ip.status.success());
+    assert!(String::from_utf8_lossy(&ip.stderr).contains("--ip"));
 }

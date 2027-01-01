@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use privcrab::error::{AppError, ProbeError};
 #[cfg(target_os = "linux")]
 use privcrab::error::MacError;
 #[cfg(target_os = "linux")]
-use privcrab::modules::dns::providers::{Provider, PROVIDERS};
+use privcrab::modules::dns::providers::{providers, Provider};
 #[cfg(target_os = "linux")]
 use privcrab::modules::dns::{self, Protocol};
 #[cfg(target_os = "linux")]
@@ -212,10 +213,8 @@ pub enum MacAction {
 pub enum DnsAction {
     #[command(about = "Verify a provider and make it the system resolver")]
     Set {
-        #[arg(long, value_enum)]
-        provider: ProviderArg,
-        #[arg(long, value_enum)]
-        protocol: ProtocolArg,
+        #[command(flatten)]
+        target: DnsTargetArgs,
         #[arg(long, help = "Block all outbound traffic except VPN/Tor interfaces after applying")]
         strict_killswitch: bool,
     },
@@ -225,13 +224,30 @@ pub enum DnsAction {
     Test,
     #[command(hide = true)]
     Proxy {
-        #[arg(long, value_enum)]
-        provider: ProviderArg,
-        #[arg(long, value_enum)]
-        protocol: ProtocolArg,
+        #[command(flatten)]
+        target: DnsTargetArgs,
         #[arg(long, default_value_t = 53)]
         port: u16,
     },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(clap::Args)]
+pub struct DnsTargetArgs {
+    #[arg(long, value_enum)]
+    pub provider: ProviderArg,
+    #[arg(long, value_enum)]
+    pub protocol: ProtocolArg,
+    #[arg(long, help = "DoH endpoint URL for --provider custom")]
+    pub doh_url: Option<String>,
+    #[arg(long, default_value_t = 443, help = "DoH port for --provider custom")]
+    pub doh_port: u16,
+    #[arg(long, help = "DoT hostname for --provider custom")]
+    pub dot_host: Option<String>,
+    #[arg(long, default_value_t = 853, help = "DoT port for --provider custom")]
+    pub dot_port: u16,
+    #[arg(long = "ip", value_delimiter = ',', help = "Comma separated IPs for --provider custom")]
+    pub ips: Vec<IpAddr>,
 }
 
 #[derive(Subcommand)]
@@ -295,15 +311,88 @@ pub enum ProviderArg {
     Cloudflare,
     Quad9,
     Nextdns,
+    Custom,
 }
 
 #[cfg(target_os = "linux")]
 impl ProviderArg {
-    fn get(self) -> &'static Provider {
+    fn builtin(self) -> Option<Provider> {
         match self {
-            ProviderArg::Cloudflare => &PROVIDERS[0],
-            ProviderArg::Quad9 => &PROVIDERS[1],
-            ProviderArg::Nextdns => &PROVIDERS[2],
+            ProviderArg::Cloudflare => Some(providers()[0].clone()),
+            ProviderArg::Quad9 => Some(providers()[1].clone()),
+            ProviderArg::Nextdns => Some(providers()[2].clone()),
+            ProviderArg::Custom => None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl DnsTargetArgs {
+    fn resolve(&self) -> anyhow::Result<Provider> {
+        if let Some(provider) = self.provider.builtin() {
+            return Ok(provider);
+        }
+        if self.ips.is_empty() {
+            anyhow::bail!("--provider custom needs at least one --ip");
+        }
+        let ips = self.ips.clone();
+        match self.protocol.get() {
+            Protocol::Doh => {
+                let url = match &self.doh_url {
+                    Some(url) => url.clone(),
+                    None => anyhow::bail!("--provider custom with doh needs --doh-url"),
+                };
+                if !url.starts_with("https://") {
+                    anyhow::bail!("--doh-url must start with https://");
+                }
+                let host = url
+                    .trim_start_matches("https://")
+                    .split('/')
+                    .next()
+                    .unwrap_or_default();
+                if host.is_empty() || host.contains(char::is_whitespace) {
+                    anyhow::bail!("--doh-url has no usable host");
+                }
+                let dot_host = self.dot_host.clone().unwrap_or_else(|| host.to_string());
+                if dot_host.is_empty() || dot_host.contains(char::is_whitespace) {
+                    anyhow::bail!("--dot-host is not valid");
+                }
+                Ok(Provider {
+                    name: "custom".to_string(),
+                    doh_url: url,
+                    doh_port: self.doh_port,
+                    dot_host,
+                    dot_port: self.dot_port,
+                    ips,
+                })
+            }
+            Protocol::Dot => {
+                let host = match &self.dot_host {
+                    Some(host) => host.clone(),
+                    None => anyhow::bail!("--provider custom with dot needs --dot-host"),
+                };
+                if host.is_empty()
+                    || host.contains(char::is_whitespace)
+                    || host.contains('/')
+                {
+                    anyhow::bail!("--dot-host is not valid");
+                }
+                let doh_url = self
+                    .doh_url
+                    .clone()
+                    .unwrap_or_else(|| format!("https://{host}/dns-query"));
+                if !doh_url.starts_with("https://") {
+                    anyhow::bail!("--doh-url must start with https://");
+                }
+                Ok(Provider {
+                    name: "custom".to_string(),
+                    doh_url,
+                    doh_port: self.doh_port,
+                    dot_host: host,
+                    dot_port: self.dot_port,
+                    ips,
+                })
+            }
         }
     }
 }
@@ -619,14 +708,13 @@ fn run_dns(action: DnsAction) -> anyhow::Result<()> {
 fn run_dns_action(action: DnsAction) -> anyhow::Result<()> {
     match action {
         DnsAction::Set {
-            provider,
-            protocol,
+            target,
             strict_killswitch,
         } => {
-            let target = provider.get();
-            let proto = protocol.get();
-            let guard = arm_guard(target.ips);
-            let applied = match block_on(dns::set(target, proto)) {
+            let proto = target.protocol.get();
+            let target = target.resolve()?;
+            let guard = arm_guard(&target.ips);
+            let applied = match block_on(dns::set(&target, proto)) {
                 Ok(result) => wrap("dns set", result),
                 Err(err) => Err(err),
             };
@@ -639,7 +727,7 @@ fn run_dns_action(action: DnsAction) -> anyhow::Result<()> {
                 "{}",
                 ok(&format!(
                     "dns set to {} over {}",
-                    bold_turquoise(target.name),
+                    bold_turquoise(&target.name),
                     bold_purple(proto.label())
                 ))
             );
@@ -667,14 +755,10 @@ fn run_dns_action(action: DnsAction) -> anyhow::Result<()> {
             );
             Ok(())
         }
-        DnsAction::Proxy {
-            provider,
-            protocol,
-            port,
-        } => {
-            let target = provider.get();
-            let proto = protocol.get();
-            wrap("dns proxy", block_on(dns::serve_proxy(target, proto, port))?)
+        DnsAction::Proxy { target, port } => {
+            let proto = target.protocol.get();
+            let target = target.resolve()?;
+            wrap("dns proxy", block_on(dns::serve_proxy(&target, proto, port))?)
         }
     }
 }

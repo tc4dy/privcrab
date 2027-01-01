@@ -237,7 +237,7 @@ pub(crate) async fn apply(provider: &Provider, protocol: Protocol) -> Result<(),
     let outcome = match push_resolved(&iface, provider, protocol) {
         Ok(()) => {
             tokio::time::sleep(SETTLE).await;
-            system_lookup(provider.dot_host, provider.name)
+            system_lookup(&provider.dot_host, &provider.name)
                 .await
                 .map(|_| ())
         }
@@ -280,7 +280,7 @@ async fn apply_local_proxy(
             }
         }
         tokio::time::sleep(SETTLE).await;
-        system_lookup(provider.dot_host, provider.name)
+        system_lookup(&provider.dot_host, &provider.name)
             .await
             .map(|_| ())
     }
@@ -338,10 +338,29 @@ fn start_local_proxy(provider: &Provider, protocol: Protocol) -> Result<(), DnsE
     let exe = std::env::current_exe()
         .map_err(|err| DnsError::CommandFailed(format!("current_exe: {err}")))?;
     let proto = protocol.label().to_ascii_lowercase();
-    let mut child = Command::new(exe)
-        .args([
-            "dns", "proxy", "--provider", provider.name, "--protocol", &proto,
-        ])
+    let mut command = Command::new(exe);
+    command.args([
+        "dns",
+        "proxy",
+        "--provider",
+        provider.name.as_str(),
+        "--protocol",
+        &proto,
+    ]);
+    if provider.name == "custom" {
+        let ips = provider
+            .ips
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        command.args(["--doh-url", provider.doh_url.as_str()]);
+        command.args(["--doh-port", &provider.doh_port.to_string()]);
+        command.args(["--dot-host", provider.dot_host.as_str()]);
+        command.args(["--dot-port", &provider.dot_port.to_string()]);
+        command.args(["--ip", &ips]);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -497,7 +516,7 @@ fn resolvectl(args: &[&str]) -> Result<(), DnsError> {
 
 fn push_resolved(iface: &str, provider: &Provider, protocol: Protocol) -> Result<(), DnsError> {
     let mut dns = vec!["dns".to_string(), iface.to_string()];
-    for ip in provider.ips {
+    for ip in &provider.ips {
         dns.push(match protocol {
             Protocol::Dot => format!("{ip}#{}", provider.dot_host),
             Protocol::Doh => ip.to_string(),

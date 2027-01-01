@@ -1,65 +1,67 @@
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Provider {
-    pub name: &'static str,
-    pub doh_url: &'static str,
-    pub dot_host: &'static str,
+    pub name: String,
+    pub doh_url: String,
+    pub doh_port: u16,
+    pub dot_host: String,
     pub dot_port: u16,
-    pub ips: &'static [IpAddr],
+    pub ips: Vec<IpAddr>,
 }
 
 impl Provider {
-    pub fn doh_host(&self) -> &'static str {
+    pub fn doh_host(&self) -> &str {
         self.doh_url
             .trim_start_matches("https://")
             .split('/')
             .next()
-            .unwrap_or(self.doh_url)
+            .unwrap_or(&self.doh_url)
     }
 }
 
-const CLOUDFLARE_IPS: [IpAddr; 2] = [
-    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-    IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)),
-];
+fn ip(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+}
 
-const QUAD9_IPS: [IpAddr; 2] = [
-    IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
-    IpAddr::V4(Ipv4Addr::new(149, 112, 112, 112)),
-];
+fn builtin() -> Vec<Provider> {
+    vec![
+        Provider {
+            name: "cloudflare".to_string(),
+            doh_url: "https://cloudflare-dns.com/dns-query".to_string(),
+            doh_port: 443,
+            dot_host: "one.one.one.one".to_string(),
+            dot_port: 853,
+            ips: vec![ip(1, 1, 1, 1), ip(1, 0, 0, 1)],
+        },
+        Provider {
+            name: "quad9".to_string(),
+            doh_url: "https://dns.quad9.net/dns-query".to_string(),
+            doh_port: 443,
+            dot_host: "dns.quad9.net".to_string(),
+            dot_port: 853,
+            ips: vec![ip(9, 9, 9, 9), ip(149, 112, 112, 112)],
+        },
+        Provider {
+            name: "nextdns".to_string(),
+            doh_url: "https://dns.nextdns.io/dns-query".to_string(),
+            doh_port: 443,
+            dot_host: "dns.nextdns.io".to_string(),
+            dot_port: 853,
+            ips: vec![ip(45, 90, 28, 0), ip(45, 90, 30, 0)],
+        },
+    ]
+}
 
-const NEXTDNS_IPS: [IpAddr; 2] = [
-    IpAddr::V4(Ipv4Addr::new(45, 90, 28, 0)),
-    IpAddr::V4(Ipv4Addr::new(45, 90, 30, 0)),
-];
+static PROVIDERS: OnceLock<Vec<Provider>> = OnceLock::new();
 
-pub static PROVIDERS: [Provider; 3] = [
-    Provider {
-        name: "cloudflare",
-        doh_url: "https://cloudflare-dns.com/dns-query",
-        dot_host: "one.one.one.one",
-        dot_port: 853,
-        ips: &CLOUDFLARE_IPS,
-    },
-    Provider {
-        name: "quad9",
-        doh_url: "https://dns.quad9.net/dns-query",
-        dot_host: "dns.quad9.net",
-        dot_port: 853,
-        ips: &QUAD9_IPS,
-    },
-    Provider {
-        name: "nextdns",
-        doh_url: "https://dns.nextdns.io/dns-query",
-        dot_host: "dns.nextdns.io",
-        dot_port: 853,
-        ips: &NEXTDNS_IPS,
-    },
-];
+pub fn providers() -> &'static [Provider] {
+    PROVIDERS.get_or_init(builtin)
+}
 
 pub fn find(name: &str) -> Option<&'static Provider> {
-    PROVIDERS
+    providers()
         .iter()
         .find(|provider| provider.name.eq_ignore_ascii_case(name))
 }

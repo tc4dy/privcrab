@@ -17,15 +17,15 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn build_resolver(provider: &Provider, protocol: Protocol) -> TokioAsyncResolver {
     let servers = match protocol {
         Protocol::Doh => NameServerConfigGroup::from_ips_https(
-            provider.ips,
-            443,
+            &provider.ips,
+            provider.doh_port,
             provider.doh_host().to_string(),
             true,
         ),
         Protocol::Dot => NameServerConfigGroup::from_ips_tls(
-            provider.ips,
+            &provider.ips,
             provider.dot_port,
-            provider.dot_host.to_string(),
+            provider.dot_host.clone(),
             true,
         ),
     };

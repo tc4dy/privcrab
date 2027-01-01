@@ -7,14 +7,14 @@ use crate::error::DnsError;
 
 pub async fn verify(provider: &Provider) -> Result<(), DnsError> {
     let servers = NameServerConfigGroup::from_ips_tls(
-        provider.ips,
+        &provider.ips,
         provider.dot_port,
-        provider.dot_host.to_string(),
+        provider.dot_host.clone(),
         true,
     );
     let config = ResolverConfig::from_parts(None, Vec::new(), servers);
     let resolver = TokioAsyncResolver::tokio(config, ResolverOpts::default());
-    check_with(&resolver, provider.dot_host, provider.name)
+    check_with(&resolver, &provider.dot_host, &provider.name)
         .await
         .map(|_| ())
 }

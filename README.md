@@ -486,9 +486,21 @@ sudo privcrab dns set --provider quad9 --protocol doh --strict-killswitch
 
 | Flag                  | Description                                                                                                    |
 |-----------------------|----------------------------------------------------------------------------------------------------------------|
-| `--provider`          | `cloudflare`, `quad9`, or `nextdns`.                                                                           |
+| `--provider`          | `cloudflare`, `quad9`, `nextdns`, or `custom`.                                                                 |
 | `--protocol`          | `doh` or `dot`, both kept encrypted end to end.                                                                |
+| `--doh-url`           | Custom DoH endpoint URL, for example `https://dns.example/dns-query`.                                          |
+| `--doh-port`          | Custom DoH port (default 443).                                                                                 |
+| `--dot-host`          | Custom DoT hostname used for certificate verification.                                                         |
+| `--dot-port`          | Custom DoT port (default 853).                                                                                 |
+| `--ip`                | Comma separated provider IP addresses for a custom provider.                                                   |
 | `--strict-killswitch` | Install a persistent output drop rule allowing only `lo`, `wg*`, `tun*`, `tailscale*` and `proton*` interfaces. |
+
+For a private resolver, pass the endpoint details together:
+
+``` bash
+sudo privcrab dns set --provider custom --protocol doh \
+  --doh-url https://dns.example/dns-query --dot-host dns.example --ip 192.0.2.53
+```
 
 Restore the previous resolver configuration. This stops the local
 forwarder, removes the immutable lock and writes back the saved
@@ -633,6 +645,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - embedded dns forwarder: doh and dot now work without `systemd-resolved`. the binary re-executes itself as a local 127.0.0.1:53 hickory forwarder, points `/etc/resolv.conf` at loopback and locks it with `chattr +i`. on `systemd-resolved` systems doh uses the same forwarder through `resolvectl`, while dot uses native DNS-over-TLS.
 - jittered mac rotation: added `privcrab mac rotate` with randomized intervals between `--min-secs` and `--max-secs`, plus `--background` detached mode. rotation also arms the leak guard.
 - `/etc/hosts` sync: `hostname randomize` now rewrites the `127.0.1.1` line in `/etc/hosts` and `hostname restore` puts the original file back.
+- custom dns provider: `dns set` and `dns proxy` accept `--provider custom` together with `--doh-url`, `--doh-port`, `--dot-host`, `--dot-port` and `--ip`, and the local forwarder child receives the same endpoint details.
 - doctor command: added `privcrab doctor` with optional `--json` to report required capabilities, firewall and resolver tools, conflicting managers, avahi and the active state path.
 - json output: `status`, `audit` and `leak test` accept `--json` and skip the banner for machine readable output.
 - status command: added `privcrab status` to show the current hostname, pending mac, hostname, hosts and dns backups, firewall guard state and configured nameservers in one view.
