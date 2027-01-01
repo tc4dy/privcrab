@@ -13,6 +13,7 @@ use privcrab::modules::audit::{
 use privcrab::modules::dhcp::{generate_duid, reset_in};
 use privcrab::modules::firewall::{
     iptables_setup, iptables_teardown, nft_clear_script, nft_guard_script, nft_strict_script,
+    strict_ifaces,
 };
 use privcrab::modules::hostname::rewrite_hosts_line;
 use privcrab::modules::mac::spoof::rotation_delay;
@@ -37,11 +38,28 @@ fn guard_ruleset_is_default_drop_with_loopback_and_provider() {
 #[test]
 fn strict_ruleset_allows_only_loopback_and_tunnels() {
     let tunnels = vec!["tun0".to_string(), "wg0".to_string()];
-    let script = nft_strict_script(&tunnels);
+    let script = nft_strict_script(&tunnels, false);
     assert!(script.contains("table inet privcrab"));
     assert!(script.contains("policy drop"));
     assert!(script.contains("oifname { \"tun0\", \"wg0\" } accept"));
     assert!(!script.contains("established"));
+    assert!(!script.contains("192.168.0.0/16"));
+}
+
+#[test]
+fn strict_ruleset_can_allow_private_lan_ranges() {
+    let tunnels = vec!["wg0".to_string()];
+    let script = nft_strict_script(&tunnels, true);
+    assert!(script.contains("ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept"));
+    assert!(script.contains("ip6 daddr { fc00::/7, fe80::/10 } accept"));
+}
+
+#[test]
+fn strict_interface_list_keeps_extra_interfaces() {
+    let list = strict_ifaces(&["eth9".to_string(), "wg0".to_string()]);
+    assert!(list.contains(&"eth9".to_string()));
+    assert!(list.contains(&"wg0".to_string()));
+    assert_eq!(list.iter().filter(|name| *name == "eth9").count(), 1);
 }
 
 #[test]
@@ -58,14 +76,20 @@ fn iptables_setup_returns_chain_and_drop_rule() {
         "PRIVCRAB-OUT",
         &[IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9))],
         &["wg0".to_string()],
+        false,
     );
     assert_eq!(rules[0], vec!["-N", "PRIVCRAB-OUT"]);
     assert_eq!(rules[1], vec!["-F", "PRIVCRAB-OUT"]);
     assert!(rules.iter().any(|r| r.contains(&"9.9.9.9".to_string())));
     assert!(rules.iter().any(|r| r.contains(&"wg0".to_string())));
+    assert!(!rules.iter().any(|r| r.contains(&"192.168.0.0/16".to_string())));
     let last = rules.last().unwrap();
     assert_eq!(&last[..3], &["-I", "OUTPUT", "1"]);
     assert_eq!(rules[rules.len() - 2], vec!["-A", "PRIVCRAB-OUT", "-j", "DROP"]);
+    let lan_rules = iptables_setup("PRIVCRAB-OUT", &[], &[], true);
+    assert!(lan_rules
+        .iter()
+        .any(|r| r.contains(&"192.168.0.0/16".to_string())));
     let teardown = iptables_teardown("PRIVCRAB-OUT");
     assert_eq!(teardown[0], vec!["-D", "OUTPUT", "-j", "PRIVCRAB-OUT"]);
     assert_eq!(teardown[2], vec!["-X", "PRIVCRAB-OUT"]);

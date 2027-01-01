@@ -32,7 +32,9 @@ use privcrab::util::backup;
 #[cfg(target_os = "linux")]
 use privcrab::util::capdrop;
 #[cfg(target_os = "linux")]
-use privcrab::util::iface::{list_interfaces_with_mac, warn_about_conflicts};
+use privcrab::util::iface::{
+    is_valid_name, list_interfaces_with_mac, warn_about_conflicts,
+};
 #[cfg(target_os = "linux")]
 use privcrab::util::privilege::Need;
 use privcrab::style::{bold_crab, bold_purple, bold_turquoise, green, info, note, ok, turquoise, warn};
@@ -158,7 +160,12 @@ pub enum Command {
 #[derive(Subcommand)]
 pub enum KillswitchAction {
     #[command(about = "Install the strict kill-switch ruleset")]
-    On,
+    On {
+        #[arg(long = "allow-iface", help = "Additional interface to allow through the kill-switch")]
+        allow_iface: Vec<String>,
+        #[arg(long, help = "Allow private IPv4 and IPv6 LAN ranges through the kill-switch")]
+        allow_lan: bool,
+    },
     #[command(about = "Remove the strict kill-switch ruleset")]
     Off,
     #[command(about = "Show whether the kill-switch is active")]
@@ -451,7 +458,7 @@ impl Command {
             Command::Ipv6 { .. } | Command::Ttl { .. } | Command::Dhcp { .. } => Need::Root,
             Command::Killswitch { action } => match action {
                 KillswitchAction::Status => Need::None,
-                KillswitchAction::On | KillswitchAction::Off => Need::NetAdmin,
+                KillswitchAction::On { .. } | KillswitchAction::Off => Need::NetAdmin,
             },
             Command::Audit { .. } | Command::Status { .. } | Command::Doctor { .. } => Need::None,
         }
@@ -576,7 +583,7 @@ fn run_mac(action: MacAction) -> anyhow::Result<()> {
             drop(guard);
             outcome?;
             if strict_killswitch {
-                activate_strict()?;
+                activate_strict(&[], false)?;
             }
             Ok(())
         }
@@ -769,7 +776,7 @@ fn run_dns_action(action: DnsAction) -> anyhow::Result<()> {
             drop(guard);
             applied?;
             if strict_killswitch {
-                activate_strict()?;
+                activate_strict(&[], false)?;
             }
             println!(
                 "{}",
@@ -937,15 +944,21 @@ fn arm_guard(allowed: &[std::net::IpAddr]) -> Option<firewall::TransientGuard> {
 }
 
 #[cfg(target_os = "linux")]
-fn activate_strict() -> anyhow::Result<()> {
-    let tunnels = firewall::tunnel_ifaces();
-    wrap("strict killswitch", firewall::apply_strict(&tunnels))?;
+fn activate_strict(allow_iface: &[String], allow_lan: bool) -> anyhow::Result<()> {
+    for name in allow_iface {
+        if !is_valid_name(name) {
+            return Err(anyhow::anyhow!("invalid interface name: {name}"));
+        }
+    }
+    let tunnels = firewall::strict_ifaces(allow_iface);
+    wrap("strict killswitch", firewall::apply_strict(&tunnels, allow_lan))?;
+    let mut allowed = tunnels.join(", ");
+    if allow_lan {
+        allowed.push_str(", lan ranges");
+    }
     println!(
         "{}",
-        ok(&format!(
-            "strict killswitch active, allowed interfaces: {}",
-            tunnels.join(", ")
-        ))
+        ok(&format!("strict killswitch active, allowed interfaces: {allowed}"))
     );
     Ok(())
 }
@@ -1012,7 +1025,10 @@ fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        KillswitchAction::On => activate_strict(),
+        KillswitchAction::On {
+            allow_iface,
+            allow_lan,
+        } => activate_strict(&allow_iface, allow_lan),
         KillswitchAction::Off => {
             let had_guard = firewall::guard_active();
             let had_strict = wrap("killswitch off", firewall::clear_strict())?;

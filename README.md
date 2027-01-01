@@ -574,14 +574,14 @@ privcrab probe status --iface wlan0
 | `privcrab ipv6 --status` | Show current IPv6 sysctl values. |
 | `privcrab ttl --set 128` | Change the default IPv4 TTL to blur passive OS fingerprinting. |
 | `privcrab ttl` | Print the current default IPv4 TTL. |
-| `privcrab killswitch on` | Install the strict outbound drop rule immediately. |
+| `privcrab killswitch on` | Install the strict outbound drop rule immediately. Accepts `--allow-iface IFACE` and `--allow-lan`. |
 | `privcrab killswitch status\|off` | Inspect or remove the strict ruleset installed by `--strict-killswitch`. |
 | `privcrab dhcp reset` | Clear DUID/lease identities and write a fresh random DUID. |
 | `privcrab audit --offline` | Read `/proc/net/*`, routes and resolver state without sending packets. |
 | `privcrab mac rotate --iface wlan0` | Rotate MAC at randomized intervals (`--min-secs`, `--max-secs`, `--background`). |
 
 - `mac spoof` and `dns set` arm a transient nftables (or iptables) leak guard while the interface or resolver is reconfigured; `mac rotate` arms the same guard on every rotation.
-- `mac spoof --strict-killswitch` and `dns set --strict-killswitch` install a persistent output drop rule that only allows `lo`, `wg*`, `tun*`, `tailscale*` and `proton*` interfaces. Remove it with `privcrab killswitch off`.
+- `mac spoof --strict-killswitch` and `dns set --strict-killswitch` install a persistent output drop rule that only allows `lo`, `wg*`, `tun*`, `tailscale*` and `proton*` interfaces. Remove it with `privcrab killswitch off`. `killswitch on` also accepts repeatable `--allow-iface IFACE` overrides and `--allow-lan` to let private IPv4/IPv6 ranges through.
 - Without `systemd-resolved`, both DoH and DoT run through an embedded local forwarder on 127.0.0.1:53: the binary re-executes itself as `dns proxy`, points `/etc/resolv.conf` at loopback and locks the file with `chattr +i`. With `systemd-resolved`, DoH uses the same forwarder via `resolvectl dns <iface> 127.0.0.1`, while DoT uses resolved's native DNS-over-TLS. `dns restore` stops the proxy, unlocks and rewrites the saved configuration and reverts resolvectl.
 - A successful MAC spoof clears `/var/lib/dhcpcd*/duid`, NetworkManager/dhclient lease caches and writes a new DUID-UUID. Set `PRIVCRAB_NO_HOOKS=1` to skip this.
 - `hostname randomize` rewrites the `127.0.1.1` line in `/etc/hosts` and keeps the original file in state; `hostname restore` puts it back.
@@ -647,6 +647,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - embedded dns forwarder: doh and dot now work without `systemd-resolved`. the binary re-executes itself as a local 127.0.0.1:53 hickory forwarder, points `/etc/resolv.conf` at loopback and locks it with `chattr +i`. on `systemd-resolved` systems doh uses the same forwarder through `resolvectl`, while dot uses native DNS-over-TLS.
 - jittered mac rotation: added `privcrab mac rotate` with randomized intervals between `--min-secs` and `--max-secs`, plus `--background` detached mode. rotation also arms the leak guard.
 - `/etc/hosts` sync: `hostname randomize` now rewrites the `127.0.1.1` line in `/etc/hosts` and `hostname restore` puts the original file back.
+- killswitch allowlist: `killswitch on` can add extra interfaces with repeatable `--allow-iface` and allow private LAN ranges with `--allow-lan` in both nftables and iptables rulesets.
 - mac rotation lifecycle: rotation now claims a pid file next to the state file, refuses a second instance, removes it on exit, and supports `mac rotate --status` and `--stop` with sigterm to sigkill escalation.
 - custom dns provider: `dns set` and `dns proxy` accept `--provider custom` together with `--doh-url`, `--doh-port`, `--dot-host`, `--dot-port` and `--ip`, and the local forwarder child receives the same endpoint details.
 - doctor command: added `privcrab doctor` with optional `--json` to report required capabilities, firewall and resolver tools, conflicting managers, avahi and the active state path.

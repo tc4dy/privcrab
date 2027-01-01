@@ -10,6 +10,8 @@ const GUARD_TABLE: &str = "privcrab_guard";
 const STRICT_TABLE: &str = "privcrab";
 const GUARD_CHAIN: &str = "PRIVCRAB-GUARD";
 const STRICT_CHAIN: &str = "PRIVCRAB-OUT";
+const PRIVATE_V4: [&str; 3] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const PRIVATE_V6: [&str; 2] = ["fc00::/7", "fe80::/10"];
 
 static NFT_READY: OnceLock<bool> = OnceLock::new();
 
@@ -42,6 +44,18 @@ pub fn tunnel_ifaces() -> Vec<String> {
     out
 }
 
+pub fn strict_ifaces(extra: &[String]) -> Vec<String> {
+    let mut out = tunnel_ifaces();
+    for name in extra {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn nft_guard_script(allowed: &[IpAddr]) -> String {
     let mut script = format!(
         "table inet {GUARD_TABLE}\ndelete table inet {GUARD_TABLE}\ntable inet {GUARD_TABLE} {{\n  chain output {{\n    type filter hook output priority 0; policy drop;\n    oifname \"lo\" accept\n"
@@ -66,19 +80,36 @@ pub fn nft_guard_script(allowed: &[IpAddr]) -> String {
     script
 }
 
-pub fn nft_strict_script(tunnels: &[String]) -> String {
+pub fn nft_strict_script(tunnels: &[String], allow_lan: bool) -> String {
     let list: Vec<String> = tunnels.iter().map(|name| format!("\"{name}\"")).collect();
-    format!(
-        "table inet {STRICT_TABLE}\ndelete table inet {STRICT_TABLE}\ntable inet {STRICT_TABLE} {{\n  chain output {{\n    type filter hook output priority 0; policy drop;\n    oifname \"lo\" accept\n    oifname {{ {} }} accept\n  }}\n}}\n",
+    let mut script = format!(
+        "table inet {STRICT_TABLE}\ndelete table inet {STRICT_TABLE}\ntable inet {STRICT_TABLE} {{\n  chain output {{\n    type filter hook output priority 0; policy drop;\n    oifname \"lo\" accept\n    oifname {{ {} }} accept\n",
         list.join(", ")
-    )
+    );
+    if allow_lan {
+        script.push_str(&format!(
+            "    ip daddr {{ {} }} accept\n",
+            PRIVATE_V4.join(", ")
+        ));
+        script.push_str(&format!(
+            "    ip6 daddr {{ {} }} accept\n",
+            PRIVATE_V6.join(", ")
+        ));
+    }
+    script.push_str("  }\n}\n");
+    script
 }
 
 pub fn nft_clear_script(table: &str) -> String {
     format!("table inet {table}\ndelete table inet {table}\n")
 }
 
-pub fn iptables_setup(chain: &str, allowed: &[IpAddr], tunnels: &[String]) -> Vec<Vec<String>> {
+pub fn iptables_setup(
+    chain: &str,
+    allowed: &[IpAddr],
+    tunnels: &[String],
+    allow_lan: bool,
+) -> Vec<Vec<String>> {
     let mut rules: Vec<Vec<String>> = Vec::new();
     rules.push(vec!["-N".to_string(), chain.to_string()]);
     rules.push(vec!["-F".to_string(), chain.to_string()]);
@@ -109,6 +140,18 @@ pub fn iptables_setup(chain: &str, allowed: &[IpAddr], tunnels: &[String]) -> Ve
             "-j".to_string(),
             "RETURN".to_string(),
         ]);
+    }
+    if allow_lan {
+        for cidr in PRIVATE_V4 {
+            rules.push(vec![
+                "-A".to_string(),
+                chain.to_string(),
+                "-d".to_string(),
+                cidr.to_string(),
+                "-j".to_string(),
+                "RETURN".to_string(),
+            ]);
+        }
     }
     rules.push(vec![
         "-A".to_string(),
@@ -143,7 +186,7 @@ pub fn arm_guard(allowed: &[IpAddr]) -> Result<TransientGuard, FirewallError> {
     if nft_ready() {
         run_nft(&nft_guard_script(allowed))?;
     } else if iptables_ready() {
-        install_iptables(GUARD_CHAIN, allowed, &[])?;
+        install_iptables(GUARD_CHAIN, allowed, &[], false)?;
     } else {
         return Err(FirewallError::Unavailable);
     }
@@ -160,11 +203,11 @@ pub fn clear_guard() -> Result<(), FirewallError> {
     Ok(())
 }
 
-pub fn apply_strict(tunnels: &[String]) -> Result<(), FirewallError> {
+pub fn apply_strict(tunnels: &[String], allow_lan: bool) -> Result<(), FirewallError> {
     if nft_ready() {
-        run_nft(&nft_strict_script(tunnels))?;
+        run_nft(&nft_strict_script(tunnels, allow_lan))?;
     } else if iptables_ready() {
-        install_iptables(STRICT_CHAIN, &[], tunnels)?;
+        install_iptables(STRICT_CHAIN, &[], tunnels, allow_lan)?;
     } else {
         return Err(FirewallError::Unavailable);
     }
@@ -261,9 +304,10 @@ fn install_iptables(
     chain: &str,
     allowed: &[IpAddr],
     tunnels: &[String],
+    allow_lan: bool,
 ) -> Result<(), FirewallError> {
     remove_iptables_chain(chain)?;
-    run_iptables(&iptables_setup(chain, allowed, tunnels))
+    run_iptables(&iptables_setup(chain, allowed, tunnels, allow_lan))
 }
 
 fn nft_ready() -> bool {
