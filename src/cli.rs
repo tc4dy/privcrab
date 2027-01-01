@@ -25,7 +25,7 @@ use privcrab::modules::probe::{self, Mode};
 #[cfg(target_os = "linux")]
 use privcrab::modules::service;
 #[cfg(target_os = "linux")]
-use privcrab::modules::{audit, dhcp, firewall, sysctl};
+use privcrab::modules::{audit, dhcp, doctor, firewall, sysctl};
 #[cfg(target_os = "linux")]
 use privcrab::util::backup;
 #[cfg(target_os = "linux")]
@@ -61,7 +61,7 @@ impl Cli {
             } => *json,
             Command::Audit { json, .. } => *json,
             #[cfg(target_os = "linux")]
-            Command::Status { json } => *json,
+            Command::Status { json } | Command::Doctor { json } => *json,
             _ => false,
         }
     }
@@ -137,6 +137,12 @@ pub enum Command {
     #[command(about = "Show saved backups, resolver and firewall status")]
     Status {
         #[arg(long, help = "Print the status as JSON")]
+        json: bool,
+    },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Check system capabilities, tools and conflicting services")]
+    Doctor {
+        #[arg(long, help = "Print the checks as JSON")]
         json: bool,
     },
     #[cfg(target_os = "linux")]
@@ -349,7 +355,7 @@ impl Command {
                 KillswitchAction::Status => Need::None,
                 KillswitchAction::On | KillswitchAction::Off => Need::NetAdmin,
             },
-            Command::Audit { .. } | Command::Status { .. } => Need::None,
+            Command::Audit { .. } | Command::Status { .. } | Command::Doctor { .. } => Need::None,
         }
     }
 }
@@ -388,6 +394,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Audit { offline, json } => run_audit(offline, json),
         #[cfg(target_os = "linux")]
         Command::Status { json } => run_status(json),
+        #[cfg(target_os = "linux")]
+        Command::Doctor { json } => run_doctor(json),
         #[cfg(target_os = "linux")]
         Command::Dhcp { action } => run_dhcp(action),
     }
@@ -889,6 +897,20 @@ fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn run_doctor(json: bool) -> anyhow::Result<()> {
+    let checks = doctor::checks();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&checks).context("serialize doctor report")?
+        );
+    } else {
+        doctor::print(&checks);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

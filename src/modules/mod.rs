@@ -3,6 +3,8 @@ pub mod audit;
 #[cfg(target_os = "linux")]
 pub mod dhcp;
 #[cfg(target_os = "linux")]
+pub mod doctor;
+#[cfg(target_os = "linux")]
 pub mod dns;
 #[cfg(target_os = "linux")]
 pub mod firewall;
