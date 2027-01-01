@@ -5,7 +5,8 @@ use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
 use hickory_resolver::error::ResolveErrorKind;
 use hickory_resolver::TokioAsyncResolver;
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 use super::providers::Provider;
 use super::Protocol;
@@ -70,7 +71,19 @@ pub async fn answer(resolver: &TokioAsyncResolver, request: &[u8]) -> Option<Vec
     response.to_vec().ok()
 }
 
-pub async fn serve_with(resolver: TokioAsyncResolver, socket: UdpSocket) -> Result<(), DnsError> {
+pub async fn serve_with(
+    resolver: TokioAsyncResolver,
+    socket: UdpSocket,
+    listener: TcpListener,
+) -> Result<(), DnsError> {
+    tokio::try_join!(
+        serve_udp(resolver.clone(), socket),
+        serve_tcp(resolver, listener)
+    )
+    .map(|_| ())
+}
+
+async fn serve_udp(resolver: TokioAsyncResolver, socket: UdpSocket) -> Result<(), DnsError> {
     let socket = Arc::new(socket);
     let mut buf = vec![0u8; 4096];
     loop {
@@ -89,5 +102,50 @@ pub async fn serve_with(resolver: TokioAsyncResolver, socket: UdpSocket) -> Resu
                 let _ = sender.send_to(&reply, peer).await;
             }
         });
+    }
+}
+
+async fn serve_tcp(resolver: TokioAsyncResolver, listener: TcpListener) -> Result<(), DnsError> {
+    loop {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .map_err(|err| DnsError::CommandFailed(format!("proxy accept: {err}")))?;
+        let resolver = resolver.clone();
+        tokio::spawn(async move {
+            let _ = handle_tcp(resolver, stream).await;
+        });
+    }
+}
+
+async fn handle_tcp(resolver: TokioAsyncResolver, mut stream: TcpStream) -> std::io::Result<()> {
+    loop {
+        let mut size = [0u8; 2];
+        let read = tokio::time::timeout(UPSTREAM_TIMEOUT, stream.read_exact(&mut size)).await;
+        if !matches!(read, Ok(Ok(_))) {
+            return Ok(());
+        }
+        let length = usize::from(u16::from_be_bytes(size));
+        if length == 0 {
+            return Ok(());
+        }
+        let mut packet = vec![0u8; length];
+        let body = tokio::time::timeout(UPSTREAM_TIMEOUT, stream.read_exact(&mut packet)).await;
+        if !matches!(body, Ok(Ok(_))) {
+            return Ok(());
+        }
+        let Some(reply) = answer(&resolver, &packet).await else {
+            return Ok(());
+        };
+        if reply.len() > usize::from(u16::MAX) {
+            return Ok(());
+        }
+        let mut framed = Vec::with_capacity(2 + reply.len());
+        framed.extend_from_slice(&(reply.len() as u16).to_be_bytes());
+        framed.extend_from_slice(&reply);
+        let written = tokio::time::timeout(UPSTREAM_TIMEOUT, stream.write_all(&framed)).await;
+        if !matches!(written, Ok(Ok(()))) {
+            return Ok(());
+        }
     }
 }

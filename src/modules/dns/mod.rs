@@ -301,13 +301,16 @@ fn write_local_resolv() -> Result<(), DnsError> {
 
 pub async fn serve_proxy(provider: &Provider, protocol: Protocol, port: u16) -> Result<(), DnsError> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let socket = tokio::net::UdpSocket::bind(addr)
+    let udp = tokio::net::UdpSocket::bind(addr)
         .await
         .map_err(|err| DnsError::CommandFailed(format!("bind {addr}: {err}")))?;
+    let tcp = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|err| DnsError::CommandFailed(format!("bind tcp {addr}: {err}")))?;
     fs::write(PROXY_PID_FILE, format!("{}\n", std::process::id()))
         .map_err(DnsError::SystemResolverWrite)?;
     let resolver = proxy::build_resolver(provider, protocol);
-    let result = proxy::serve_with(resolver, socket).await;
+    let result = proxy::serve_with(resolver, udp, tcp).await;
     let _ = fs::remove_file(PROXY_PID_FILE);
     result
 }
