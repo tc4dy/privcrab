@@ -5,7 +5,7 @@ use std::time::Duration;
 use rand::rngs::OsRng;
 use rand::Rng;
 
-use crate::config::{state_path, MacBackup};
+use crate::config::{root_state_path, state_path, MacBackup};
 use crate::error::MacError;
 use crate::modules::dhcp;
 use crate::modules::firewall;
@@ -73,15 +73,31 @@ pub async fn rotate(iface: &str, min: Duration, max: Duration) -> Result<(), Mac
 }
 
 pub fn restore(iface: &str) -> Result<bool, MacError> {
-    restore_with(&SysLink, &state_path(), iface, SETTLE)
+    let primary = state_path();
+    if restore_with(&SysLink, &primary, iface, SETTLE)? {
+        return Ok(true);
+    }
+    let root = root_state_path();
+    if primary != root && nix::unistd::geteuid().is_root() {
+        return restore_with(&SysLink, &root, iface, SETTLE);
+    }
+    Ok(false)
 }
 
 pub fn restore_pending() -> Result<bool, MacError> {
-    let state = backup::load()?;
-    match state.mac {
-        Some(saved) => restore(&saved.iface),
-        None => Ok(false),
+    let primary = state_path();
+    let state = backup::load_from(&primary)?;
+    if let Some(saved) = state.mac {
+        return restore(&saved.iface);
     }
+    let root = root_state_path();
+    if primary != root && nix::unistd::geteuid().is_root() {
+        let state = backup::load_from(&root)?;
+        if let Some(saved) = state.mac {
+            return restore_with(&SysLink, &root, &saved.iface, SETTLE);
+        }
+    }
+    Ok(false)
 }
 
 pub fn spoof_with<L: Link>(

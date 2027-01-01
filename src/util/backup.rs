@@ -43,9 +43,54 @@ pub fn save_to(path: &Path, state: &State) -> Result<(), BackupError> {
     outcome
 }
 
+fn chown_if_sudo(path: &Path) {
+    let Some(user) = crate::config::sudo_user() else {
+        return;
+    };
+    if !path.starts_with(&user.home) {
+        return;
+    }
+    let _ = nix::unistd::chown(
+        path,
+        Some(nix::unistd::Uid::from_raw(user.uid)),
+        Some(nix::unistd::Gid::from_raw(user.gid)),
+    );
+}
+
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    if dir.exists() {
+        let user_state_dir = crate::config::sudo_user()
+            .map(|user| dir == user.home.join(".local/share/privcrab"))
+            .unwrap_or(false);
+        if user_state_dir {
+            chown_if_sudo(dir);
+        }
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        if path.as_os_str().is_empty() || path.exists() {
+            break;
+        }
+        missing.push(path.to_path_buf());
+        current = path.parent();
+    }
+    for path in missing.into_iter().rev() {
+        fs::create_dir(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+        }
+        chown_if_sudo(&path);
+    }
+    Ok(())
+}
+
 fn save_json(path: &Path, json: &str) -> Result<(), BackupError> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(BackupError::WriteFailed)?;
+        ensure_dir(dir).map_err(BackupError::WriteFailed)?;
     }
     let tmp = path.with_extension("json.tmp");
     if let Err(err) = write_tmp(&tmp, json.as_bytes()) {
@@ -55,7 +100,9 @@ fn save_json(path: &Path, json: &str) -> Result<(), BackupError> {
     fs::rename(&tmp, path).map_err(|err| {
         let _ = fs::remove_file(&tmp);
         BackupError::WriteFailed(err)
-    })
+    })?;
+    chown_if_sudo(path);
+    Ok(())
 }
 
 pub fn update<F: FnOnce(&mut State)>(change: F) -> Result<(), BackupError> {
