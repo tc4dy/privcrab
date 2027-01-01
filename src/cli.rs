@@ -733,7 +733,12 @@ fn run_service(action: ServiceAction) -> anyhow::Result<()> {
         ServiceAction::Remove => {
             if wrap("service remove", service::remove())? {
                 println!("{}", ok("systemd service removed"));
-                println!("{}", note("original MAC restored"));
+                if wrap("mac restore", spoof::restore_pending())? {
+                    println!("{}", ok("original MAC restored"));
+                } else {
+                    println!("{}", warn("no saved MAC state to restore"));
+                }
+                println!("{}", note("action completed"));
             } else {
                 println!("{}", warn("service is not installed"));
             }

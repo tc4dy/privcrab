@@ -76,6 +76,14 @@ pub fn restore(iface: &str) -> Result<bool, MacError> {
     restore_with(&SysLink, &state_path(), iface, SETTLE)
 }
 
+pub fn restore_pending() -> Result<bool, MacError> {
+    let state = backup::load()?;
+    match state.mac {
+        Some(saved) => restore(&saved.iface),
+        None => Ok(false),
+    }
+}
+
 pub fn spoof_with<L: Link>(
     link: &L,
     store: &Path,
