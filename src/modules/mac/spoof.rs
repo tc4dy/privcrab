@@ -119,7 +119,8 @@ pub fn restore_with<L: Link>(
     let state = backup::load_from(store)?;
     let saved = match state.mac {
         Some(saved) if saved.iface == iface => saved,
-        _ => return Ok(false),
+        Some(saved) => return Err(MacError::BackupPending(saved.iface)),
+        None => return Ok(false),
     };
     let wanted = parse_mac(&saved.original)
         .ok_or_else(|| MacError::InvalidMac(saved.original.clone()))?;

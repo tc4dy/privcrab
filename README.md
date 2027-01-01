@@ -654,6 +654,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
 - dns capabilities: the local forwarder runs without a root check and keeps its pid file next to the state file, so `dns set` works with `CAP_SYS_ADMIN`, `CAP_NET_BIND_SERVICE` and file write access instead of full root.
+- mac restore: asking to restore a different interface than the saved one now reports the pending backup instead of claiming no state exists.
 - mac guard: a failed spoof now leaves the interface guard armed so it retries restoring the link state, and the backup is only released when the address is unchanged.
 - service remove: restoring the mac address now actually runs when the unit is removed.
 - dns mode switch: switching between doh and dot on `systemd-resolved` keeps the saved proxy flag accurate and stops the local forwarder when moving to native dot.

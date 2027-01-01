@@ -440,7 +440,7 @@ fn restore_without_matching_state_does_nothing() {
     assert_eq!(outcome.map_err(|err| err.to_string()), Ok(false));
     assert!(backup::save_to(&store.0, &saved_mac("wlan1", ORIGINAL)).is_ok());
     let outcome = restore_with(&nic, &store.0, "wlan0", Duration::ZERO);
-    assert_eq!(outcome.map_err(|err| err.to_string()), Ok(false));
+    assert!(matches!(outcome, Err(MacError::BackupPending(other)) if other == "wlan1"));
     assert_eq!(backup::load_from(&store.0).unwrap(), saved_mac("wlan1", ORIGINAL));
 }
 
