@@ -27,6 +27,8 @@ use privcrab::modules::service;
 #[cfg(target_os = "linux")]
 use privcrab::modules::{audit, dhcp, firewall, sysctl};
 #[cfg(target_os = "linux")]
+use privcrab::util::backup;
+#[cfg(target_os = "linux")]
 use privcrab::util::capdrop;
 #[cfg(target_os = "linux")]
 use privcrab::util::iface::{list_interfaces_with_mac, warn_about_conflicts};
@@ -115,6 +117,9 @@ pub enum Command {
         #[arg(long, help = "Read kernel tables only, no probes")]
         offline: bool,
     },
+    #[cfg(target_os = "linux")]
+    #[command(about = "Show saved backups, resolver and firewall status")]
+    Status,
     #[cfg(target_os = "linux")]
     #[command(about = "Reset DHCP client identifiers")]
     Dhcp {
@@ -323,7 +328,7 @@ impl Command {
                 KillswitchAction::Status => Need::None,
                 KillswitchAction::On | KillswitchAction::Off => Need::NetAdmin,
             },
-            Command::Audit { .. } => Need::None,
+            Command::Audit { .. } | Command::Status => Need::None,
         }
     }
 }
@@ -360,6 +365,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
         Command::Killswitch { action } => run_killswitch(action),
         Command::Audit { offline } => run_audit(offline),
+        #[cfg(target_os = "linux")]
+        Command::Status => run_status(),
         #[cfg(target_os = "linux")]
         Command::Dhcp { action } => run_dhcp(action),
     }
@@ -852,6 +859,86 @@ fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn run_status() -> anyhow::Result<()> {
+    let host = nix::unistd::gethostname()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "unknown".to_string());
+    println!(
+        "{}",
+        note(&format!("hostname: {}", bold_turquoise(&host)))
+    );
+    let state = wrap("status", backup::load())?;
+    match &state.mac {
+        Some(saved) => println!(
+            "{}",
+            warn(&format!(
+                "mac backup pending for {} ({})",
+                bold_turquoise(&saved.iface),
+                saved.original
+            ))
+        ),
+        None => println!("{}", ok("no mac backup pending")),
+    }
+    match &state.hostname {
+        Some(saved) => println!(
+            "{}",
+            warn(&format!("hostname backup pending ({})", saved.original))
+        ),
+        None => println!("{}", ok("no hostname backup pending")),
+    }
+    match &state.hosts {
+        Some(_) => println!("{}", warn("/etc/hosts backup pending")),
+        None => println!("{}", ok("no hosts backup pending")),
+    }
+    match &state.dns {
+        Some(saved) => {
+            let target = saved
+                .iface
+                .clone()
+                .unwrap_or_else(|| "resolv.conf".to_string());
+            let mode = if saved.proxy == Some(true) {
+                "local proxy"
+            } else {
+                "systemd-resolved"
+            };
+            println!(
+                "{}",
+                warn(&format!("dns backup pending for {target} ({mode})"))
+            );
+        }
+        None => println!("{}", ok("no dns backup pending")),
+    }
+    if firewall::strict_active() {
+        println!("{}", ok("strict killswitch is active"));
+    } else {
+        println!("{}", note("strict killswitch is not active"));
+    }
+    if firewall::guard_active() {
+        println!("{}", warn("transient leak guard is active"));
+    }
+    let path = std::env::var_os("PRIVCRAB_RESOLV")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/resolv.conf"));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let servers = audit::resolv_nameservers(&text);
+            if servers.is_empty() {
+                println!("{}", warn("no nameserver configured"));
+            } else {
+                for server in servers {
+                    println!("{}", note(&format!("nameserver: {}", green(&server))));
+                }
+            }
+        }
+        Err(err) => println!(
+            "{}",
+            warn(&format!("could not read {}: {err}", path.display()))
+        ),
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

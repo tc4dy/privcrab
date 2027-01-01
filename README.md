@@ -338,6 +338,7 @@ follows a predictable structure.
 | `privcrab killswitch on\|off\|status` | Install, remove or inspect the strict kill-switch ruleset. |
 | `privcrab dhcp reset` | Clear DHCP DUID/lease identities and write a fresh random DUID. |
 | `privcrab audit --offline` | Inspect sockets, routes, resolver config and sysctl values without external requests. |
+| `privcrab status` | Show current hostname, pending backups, firewall state and configured nameservers. |
 
 
 ![OUTPUT](https://img.shields.io/badge/OUTPUT-3987FF?style=flat-square)
@@ -631,6 +632,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - embedded dns forwarder: doh and dot now work without `systemd-resolved`. the binary re-executes itself as a local 127.0.0.1:53 hickory forwarder, points `/etc/resolv.conf` at loopback and locks it with `chattr +i`. on `systemd-resolved` systems doh uses the same forwarder through `resolvectl`, while dot uses native DNS-over-TLS.
 - jittered mac rotation: added `privcrab mac rotate` with randomized intervals between `--min-secs` and `--max-secs`, plus `--background` detached mode. rotation also arms the leak guard.
 - `/etc/hosts` sync: `hostname randomize` now rewrites the `127.0.1.1` line in `/etc/hosts` and `hostname restore` puts the original file back.
+- status command: added `privcrab status` to show the current hostname, pending mac, hostname, hosts and dns backups, firewall guard state and configured nameservers in one view.
 - offline audit: listening sockets now resolve to their owning process name and pid when `/proc` allows it.
 - offline audit: added `privcrab audit --offline` to inspect `/proc/net` sockets, routes, `/etc/resolv.conf` and sysctl values without sending packets.
 - lifecycle hooks: added NetworkManager dispatcher, dhcpcd hook, systemd resume and rotation units, runit and OpenRC service templates under `contrib/`.
