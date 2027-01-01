@@ -143,7 +143,7 @@ pub fn arm_guard(allowed: &[IpAddr]) -> Result<TransientGuard, FirewallError> {
     if nft_ready() {
         run_nft(&nft_guard_script(allowed))?;
     } else if iptables_ready() {
-        run_iptables(&iptables_setup(GUARD_CHAIN, allowed, &[]), true)?;
+        install_iptables(GUARD_CHAIN, allowed, &[])?;
     } else {
         return Err(FirewallError::Unavailable);
     }
@@ -155,8 +155,7 @@ pub fn clear_guard() -> Result<(), FirewallError> {
         return run_nft(&nft_clear_script(GUARD_TABLE));
     }
     if iptables_ready() {
-        run_iptables(&iptables_teardown(GUARD_CHAIN), false)?;
-        return Ok(());
+        return remove_iptables_chain(GUARD_CHAIN);
     }
     Ok(())
 }
@@ -165,7 +164,7 @@ pub fn apply_strict(tunnels: &[String]) -> Result<(), FirewallError> {
     if nft_ready() {
         run_nft(&nft_strict_script(tunnels))?;
     } else if iptables_ready() {
-        run_iptables(&iptables_setup(STRICT_CHAIN, &[], tunnels), true)?;
+        install_iptables(STRICT_CHAIN, &[], tunnels)?;
     } else {
         return Err(FirewallError::Unavailable);
     }
@@ -177,7 +176,9 @@ pub fn clear_strict() -> Result<bool, FirewallError> {
     if nft_ready() {
         run_nft(&nft_clear_script(STRICT_TABLE))?;
     } else if iptables_ready() {
-        run_iptables(&iptables_teardown(STRICT_CHAIN), false)?;
+        if present {
+            remove_iptables_chain(STRICT_CHAIN)?;
+        }
     } else if present {
         return Err(FirewallError::Unavailable);
     }
@@ -195,15 +196,58 @@ pub fn strict_active() -> bool {
             .unwrap_or(false);
     }
     if iptables_ready() {
-        return Command::new("iptables")
-            .args(["-S", STRICT_CHAIN])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        return iptables_chain_exists(STRICT_CHAIN);
     }
     false
+}
+
+fn iptables_chain_exists(chain: &str) -> bool {
+    Command::new("iptables")
+        .args(["-S", chain])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn iptables_hooked(chain: &str) -> bool {
+    Command::new("iptables")
+        .args(["-C", "OUTPUT", "-j", chain])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn remove_iptables_chain(chain: &str) -> Result<(), FirewallError> {
+    if !iptables_chain_exists(chain) {
+        return Ok(());
+    }
+    while iptables_hooked(chain) {
+        let rule = vec![
+            "-D".to_string(),
+            "OUTPUT".to_string(),
+            "-j".to_string(),
+            chain.to_string(),
+        ];
+        run_iptables(&[rule])?;
+    }
+    let cleanup = vec![
+        vec!["-F".to_string(), chain.to_string()],
+        vec!["-X".to_string(), chain.to_string()],
+    ];
+    run_iptables(&cleanup)
+}
+
+fn install_iptables(
+    chain: &str,
+    allowed: &[IpAddr],
+    tunnels: &[String],
+) -> Result<(), FirewallError> {
+    remove_iptables_chain(chain)?;
+    run_iptables(&iptables_setup(chain, allowed, tunnels))
 }
 
 fn nft_ready() -> bool {
@@ -253,13 +297,13 @@ fn run_nft(script: &str) -> Result<(), FirewallError> {
     }
 }
 
-fn run_iptables(rules: &[Vec<String>], strict_errors: bool) -> Result<(), FirewallError> {
+fn run_iptables(rules: &[Vec<String>]) -> Result<(), FirewallError> {
     for rule in rules {
         let output = Command::new("iptables")
             .args(rule)
             .output()
             .map_err(FirewallError::SpawnFailed)?;
-        if !output.status.success() && strict_errors {
+        if !output.status.success() {
             return Err(FirewallError::CommandFailed(format!(
                 "iptables {}: {}",
                 rule.join(" "),
