@@ -14,7 +14,7 @@ use hickory_resolver::TokioAsyncResolver;
 use zeroize::Zeroize;
 
 use self::providers::Provider;
-use crate::config::DnsBackup;
+use crate::config::{DnsBackup, State};
 use crate::error::DnsError;
 use crate::util::backup;
 use crate::util::iface::is_valid_name;
@@ -190,6 +190,26 @@ pub(crate) async fn check_with(
     Ok(ips)
 }
 
+fn merge_backup(state: &mut State, entry: DnsBackup, proxy: bool) -> bool {
+    let slot = state.dns.get_or_insert(entry);
+    if proxy {
+        slot.proxy = Some(true);
+        false
+    } else {
+        let had_proxy = slot.proxy == Some(true);
+        slot.proxy = None;
+        had_proxy
+    }
+}
+
+fn remember_backup(entry: DnsBackup, proxy: bool) -> Result<bool, DnsError> {
+    let mut stop_proxy = false;
+    backup::update(|state| {
+        stop_proxy = merge_backup(state, entry, proxy);
+    })?;
+    Ok(stop_proxy)
+}
+
 pub(crate) async fn apply(provider: &Provider, protocol: Protocol) -> Result<(), DnsError> {
     let kind = resolv_conf_kind();
     if protocol == Protocol::Doh || kind != ResolvKind::SystemdResolved {
@@ -203,11 +223,9 @@ pub(crate) async fn apply(provider: &Provider, protocol: Protocol) -> Result<(),
         kind: Some(kind.to_u8()),
         proxy: None,
     };
-    backup::update(|state| {
-        if state.dns.is_none() {
-            state.dns = Some(entry);
-        }
-    })?;
+    if remember_backup(entry, false)? {
+        stop_local_proxy();
+    }
     let outcome = match push_resolved(&iface, provider, protocol) {
         Ok(()) => {
             tokio::time::sleep(SETTLE).await;
@@ -243,11 +261,7 @@ async fn apply_local_proxy(
         kind: Some(kind.to_u8()),
         proxy: Some(true),
     };
-    backup::update(|state| {
-        if state.dns.is_none() {
-            state.dns = Some(entry);
-        }
-    })?;
+    remember_backup(entry, true)?;
     let outcome = async {
         start_local_proxy(provider, protocol)?;
         match &iface {
@@ -497,6 +511,43 @@ fn write_in_place(path: &Path, contents: &str) -> Result<(), DnsError> {
     fs::write(path, contents).map_err(DnsError::SystemResolverWrite)?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backup(contents: &str, iface: Option<&str>, proxy: Option<bool>) -> DnsBackup {
+        DnsBackup {
+            resolv_contents: contents.to_string(),
+            iface: iface.map(str::to_string),
+            kind: Some(1),
+            proxy,
+        }
+    }
+
+    #[test]
+    fn switching_to_native_stops_the_proxy_and_keeps_original_backup() {
+        let mut state = State::default();
+        assert!(!merge_backup(&mut state, backup("original", Some("eth0"), None), true));
+        assert_eq!(state.dns.as_ref().and_then(|dns| dns.proxy), Some(true));
+        assert!(merge_backup(&mut state, backup("other", Some("eth1"), None), false));
+        let saved = state.dns.expect("backup kept");
+        assert_eq!(saved.proxy, None);
+        assert_eq!(saved.resolv_contents, "original");
+        assert_eq!(saved.iface.as_deref(), Some("eth0"));
+    }
+
+    #[test]
+    fn switching_from_native_to_proxy_marks_the_proxy_without_dropping_backup() {
+        let mut state = State::default();
+        assert!(!merge_backup(&mut state, backup("original", Some("eth0"), None), false));
+        assert!(!merge_backup(&mut state, backup("other", Some("eth1"), None), true));
+        let saved = state.dns.expect("backup kept");
+        assert_eq!(saved.proxy, Some(true));
+        assert_eq!(saved.resolv_contents, "original");
+        assert_eq!(saved.iface.as_deref(), Some("eth0"));
+    }
 }
 
 
