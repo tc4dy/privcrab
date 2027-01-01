@@ -185,6 +185,22 @@ pub fn clear_strict() -> Result<bool, FirewallError> {
     Ok(present)
 }
 
+pub fn guard_active() -> bool {
+    if nft_ready() {
+        return Command::new("nft")
+            .args(["list", "table", "inet", GUARD_TABLE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    if iptables_ready() {
+        return iptables_chain_exists(GUARD_CHAIN);
+    }
+    false
+}
+
 pub fn strict_active() -> bool {
     if nft_ready() {
         return Command::new("nft")

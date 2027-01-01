@@ -830,12 +830,22 @@ fn run_killswitch(action: KillswitchAction) -> anyhow::Result<()> {
             } else {
                 println!("{}", note("strict killswitch is not active"));
             }
+            if firewall::guard_active() {
+                println!("{}", warn("transient leak guard is active"));
+            }
             Ok(())
         }
         KillswitchAction::On => activate_strict(),
         KillswitchAction::Off => {
-            if wrap("killswitch off", firewall::clear_strict())? {
+            let had_guard = firewall::guard_active();
+            let had_strict = wrap("killswitch off", firewall::clear_strict())?;
+            if had_guard {
+                wrap("guard clear", firewall::clear_guard())?;
+            }
+            if had_strict {
                 println!("{}", ok("strict killswitch removed"));
+            } else if had_guard {
+                println!("{}", ok("transient leak guard removed"));
             } else {
                 println!("{}", note("strict killswitch was not active"));
             }
