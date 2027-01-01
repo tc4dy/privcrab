@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use hickory_resolver::error::{ResolveError, ResolveErrorKind};
+use hickory_resolver::system_conf::parse_resolv_conf;
 use hickory_resolver::TokioAsyncResolver;
 use zeroize::Zeroize;
 
@@ -458,10 +459,15 @@ fn classify(err: &ResolveError, label: &str) -> DnsError {
 }
 
 fn system_resolver() -> Result<TokioAsyncResolver, DnsError> {
-    TokioAsyncResolver::tokio_from_system_conf().map_err(|err| {
+    let contents = fs::read_to_string(resolv_file()).map_err(|err| {
         tracing::debug!("{err:?}");
         DnsError::CommandFailed("system resolver setup".to_string())
-    })
+    })?;
+    let (config, opts) = parse_resolv_conf(contents).map_err(|err| {
+        tracing::debug!("{err:?}");
+        DnsError::CommandFailed("system resolver setup".to_string())
+    })?;
+    Ok(TokioAsyncResolver::tokio(config, opts))
 }
 
 async fn system_lookup(name: &str, label: &str) -> Result<Vec<IpAddr>, DnsError> {
