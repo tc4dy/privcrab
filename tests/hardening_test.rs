@@ -101,6 +101,10 @@ fn sysctl_keys_and_values_are_sanitized() {
     assert!(valid_key("net.ipv4.ip_default_ttl"));
     assert!(!valid_key("net.ipv4.ip_default_ttl\nfoo"));
     assert!(!valid_key("net..ipv4/../../etc"));
+    assert!(!valid_key("net..ipv4"));
+    assert!(!valid_key(".net.ipv4"));
+    assert!(!valid_key("net.ipv4."));
+    assert!(!valid_key("net.ipv4.ip-forward"));
     assert!(valid_value("128"));
     assert!(valid_value("-1"));
     assert!(!valid_value("1; rm -rf /"));

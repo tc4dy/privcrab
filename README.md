@@ -653,6 +653,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - dns fallback: removed the silent plaintext fallback for doh on `systemd-resolved` setups and the plaintext dot path on non-resolved systems; encrypted protocols now stay encrypted end to end.
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
+- sysctl keys: key validation now rejects empty segments and stray characters instead of accepting doubled or leading dots.
 - state path: root invocations through sudo now share the calling user's state file and chown it back, so mac and dns backups no longer split between user and root paths. root-created system state is still checked as a fallback when restoring.
 - dns verification: system lookups now read the configured resolv path, so `PRIVCRAB_RESOLV` is honored during validation and rollback instead of only reading `/etc/resolv.conf`.
 - stopped dns forwarder: shutdown now waits for the process to exit, escalates to sigkill and keeps the pid file if it still refuses to die.
