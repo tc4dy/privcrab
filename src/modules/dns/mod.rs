@@ -364,18 +364,45 @@ fn start_local_proxy(provider: &Provider, protocol: Protocol) -> Result<(), DnsE
     ))
 }
 
+fn process_alive(pid: i32) -> bool {
+    let result = unsafe { libc::kill(pid, 0) };
+    if result != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => text
+            .rsplit_once(')')
+            .map(|(_, rest)| !rest.trim_start().starts_with('Z'))
+            .unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
+fn wait_for_exit(pid: i32, rounds: usize) -> bool {
+    for _ in 0..rounds {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !process_alive(pid)
+}
+
 pub fn stop_local_proxy() {
-    if let Some(pid) = proxy_pid() {
+    let outcome = proxy_pid();
+    if let Some(pid) = outcome {
         if is_our_proxy(pid) {
             unsafe {
                 libc::kill(pid, libc::SIGTERM);
             }
-            for _ in 0..20 {
-                let alive = unsafe { libc::kill(pid, 0) } == 0;
-                if !alive {
-                    break;
+            if !wait_for_exit(pid, 20) {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                if !wait_for_exit(pid, 20) {
+                    tracing::debug!("local dns proxy {pid} did not exit");
+                    return;
+                }
             }
         }
     }
@@ -543,6 +570,12 @@ mod tests {
             kind: Some(1),
             proxy,
         }
+    }
+
+    #[test]
+    fn current_process_is_seen_as_alive() {
+        assert!(process_alive(std::process::id() as i32));
+        assert!(!wait_for_exit(std::process::id() as i32, 1));
     }
 
     #[test]
