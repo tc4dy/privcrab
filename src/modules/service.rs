@@ -10,6 +10,8 @@ pub fn install(iface: &str) -> Result<(), ServiceError> {
     if !is_valid_name(iface) {
         return Err(ServiceError::InvalidInterface(iface.to_string()));
     }
+    let exe = std::env::current_exe().map_err(ServiceError::CurrentExe)?;
+    let exe = exe.display();
     let content = format!(
         r#"[Unit]
 Description=privcrab persistent MAC randomization
@@ -18,7 +20,7 @@ Before=network.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/privcrab mac spoof --iface {iface}
+ExecStart={exe} mac spoof --iface {iface}
 RemainAfterExit=yes
 
 [Install]

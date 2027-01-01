@@ -163,6 +163,8 @@ pub enum ServiceError {
     SystemdUnavailable,
     #[error("invalid interface name: {0}")]
     InvalidInterface(String),
+    #[error("could not resolve current executable")]
+    CurrentExe(#[source] io::Error),
 }
 
 #[derive(Debug, Error)]
