@@ -335,7 +335,7 @@ fn spoof_reports_driver_mismatch_and_releases_backup() {
     nic.expect_is_up().times(1).returning(|_| Ok(true));
     nic.expect_set_down().times(3).returning(|_| Ok(()));
     nic.expect_set_hwaddr().times(3).returning(|_, _| Ok(()));
-    nic.expect_set_up().times(3).returning(|_| Ok(()));
+    nic.expect_set_up().times(4).returning(|_| Ok(()));
     match spoof_with(&nic, &store.0, "wlan0", FORGED, Duration::ZERO) {
         Err(MacError::HwaddrMismatch { expected, actual }) => {
             assert_eq!(expected, FORGED);
@@ -343,6 +343,25 @@ fn spoof_reports_driver_mismatch_and_releases_backup() {
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
+    assert!(backup::load_from(&store.0).unwrap().mac.is_none());
+}
+
+#[test]
+fn spoof_retries_bringing_interface_up_when_the_first_raise_fails() {
+    let store = Store::new("spoof-raise-fail");
+    let mut nic = MockNic::new();
+    nic.expect_read_mac()
+        .times(2)
+        .returning(|_| Ok(ORIGINAL.to_string()));
+    nic.expect_is_up().times(1).returning(|_| Ok(true));
+    nic.expect_set_down().times(1).returning(|_| Ok(()));
+    nic.expect_set_hwaddr().times(1).returning(|_, _| Ok(()));
+    nic.expect_set_up()
+        .times(1)
+        .returning(|_| Err(MacError::PermissionDenied));
+    nic.expect_set_up().times(1).returning(|_| Ok(()));
+    let outcome = spoof_with(&nic, &store.0, "wlan0", FORGED, Duration::ZERO);
+    assert!(matches!(outcome, Err(MacError::PermissionDenied)));
     assert!(backup::load_from(&store.0).unwrap().mac.is_none());
 }
 
