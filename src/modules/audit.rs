@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -12,6 +13,8 @@ pub struct SocketEntry {
     pub addr: IpAddr,
     pub port: u16,
     pub listening: bool,
+    pub inode: Option<u64>,
+    pub process: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +80,14 @@ pub fn parse_sockets(proto: &'static str, text: &str, tcp: bool) -> Vec<SocketEn
         if !listening {
             continue;
         }
+        let inode = fields.get(9).and_then(|value| value.parse::<u64>().ok());
         out.push(SocketEntry {
             proto,
             addr,
             port,
             listening,
+            inode,
+            process: None,
         });
     }
     out
@@ -165,6 +171,47 @@ fn socket_lists() -> Result<Vec<SocketEntry>, AuditError> {
     Ok(out)
 }
 
+fn socket_owners() -> HashMap<u64, String> {
+    let mut owners = HashMap::new();
+    let Ok(procs) = fs::read_dir("/proc") else {
+        return owners;
+    };
+    for proc_entry in procs.flatten() {
+        let name = proc_entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let comm = fs::read_to_string(proc_entry.path().join("comm"))
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default();
+        let Ok(fds) = fs::read_dir(proc_entry.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = fs::read_link(fd.path()) else {
+                continue;
+            };
+            let target = target.to_string_lossy();
+            let Some(inode) = target
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .and_then(|value| value.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            owners.entry(inode).or_insert_with(|| {
+                if comm.is_empty() {
+                    format!("pid {name}")
+                } else {
+                    format!("{comm} ({name})")
+                }
+            });
+        }
+    }
+    owners
+}
+
 fn pending_backups() -> Vec<String> {
     let Ok(state) = backup::load() else {
         return Vec::new();
@@ -187,7 +234,11 @@ fn pending_backups() -> Vec<String> {
 }
 
 pub fn inspect() -> Result<AuditReport, AuditError> {
-    let listening = socket_lists()?;
+    let mut listening = socket_lists()?;
+    let owners = socket_owners();
+    for entry in &mut listening {
+        entry.process = entry.inode.and_then(|inode| owners.get(&inode).cloned());
+    }
     let route_text = read_or_empty("/proc/net/route")?;
     let route6_text = read_or_empty("/proc/net/ipv6_route")?;
     let resolv = read_or_empty("/etc/resolv.conf")?;
@@ -279,11 +330,15 @@ pub fn print(report: &AuditReport) {
             IpAddr::V6(ip) if ip.is_unspecified() => "*".to_string(),
             ip => ip.to_string(),
         };
+        let suffix = match &entry.process {
+            Some(process) => format!(" ({process})"),
+            None => String::new(),
+        };
         println!(
             "{}",
             warn(&format!(
-                "{} listening on {}:{}",
-                entry.proto, addr, entry.port
+                "{} listening on {}:{}{}",
+                entry.proto, addr, entry.port, suffix
             ))
         );
     }

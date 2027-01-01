@@ -218,6 +218,8 @@ fn audit_parses_listening_tcp_sockets_only() {
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].port, 8080);
     assert!(found[0].addr.is_loopback());
+    assert_eq!(found[0].inode, Some(12345));
+    assert_eq!(found[0].process, None);
     assert_eq!(found[1].port, 22);
     assert!(found[1].addr.is_unspecified());
     let udp = concat!(
