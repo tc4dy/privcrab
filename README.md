@@ -653,6 +653,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - dns fallback: removed the silent plaintext fallback for doh on `systemd-resolved` setups and the plaintext dot path on non-resolved systems; encrypted protocols now stay encrypted end to end.
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
+- resolv.conf writes: in-place updates keep the existing file mode instead of forcing 0644.
 - hosts sync: duplicate `127.0.1.1` entries are dropped instead of keeping stale hostnames behind after randomization.
 - sysctl apply: partial failures now restore the previously read values instead of leaving some keys changed without persistence.
 - sysctl keys: key validation now rejects empty segments and stray characters instead of accepting doubled or leading dots.

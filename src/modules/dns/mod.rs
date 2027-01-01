@@ -560,8 +560,12 @@ fn write_resolv(kind: ResolvKind, contents: &str) -> Result<(), DnsError> {
 
 fn write_in_place(path: &Path, contents: &str) -> Result<(), DnsError> {
     use std::os::unix::fs::PermissionsExt;
+    let mode = match fs::metadata(path) {
+        Ok(meta) => meta.permissions().mode() & 0o7777,
+        Err(_) => 0o644,
+    };
     fs::write(path, contents).map_err(DnsError::SystemResolverWrite)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
     Ok(())
 }
 
@@ -576,6 +580,23 @@ mod tests {
             kind: Some(1),
             proxy,
         }
+    }
+
+    #[test]
+    fn write_in_place_keeps_the_existing_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "privcrab-resolv-mode-{}.conf",
+            std::process::id()
+        ));
+        fs::write(&path, "nameserver 1.1.1.1\n").expect("seed file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("seed mode");
+        write_in_place(&path, "nameserver 127.0.0.1\n").expect("write");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o7777;
+        let text = fs::read_to_string(&path).expect("read");
+        let _ = fs::remove_file(&path);
+        assert_eq!(mode, 0o640);
+        assert_eq!(text, "nameserver 127.0.0.1\n");
     }
 
     #[test]
