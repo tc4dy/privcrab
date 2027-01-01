@@ -653,6 +653,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - dns fallback: removed the silent plaintext fallback for doh on `systemd-resolved` setups and the plaintext dot path on non-resolved systems; encrypted protocols now stay encrypted end to end.
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
+- probe stop: `probe start` now leaves monitor mode and restores the saved mac on ctrl-c as well as on capture errors.
 - service install: the systemd unit now points at the current executable path instead of hardcoding `/usr/local/bin/privcrab`.
 - killswitch: `killswitch status` now reports a leftover transient leak guard and `killswitch off` clears it along with the strict ruleset.
 - firewall cleanup: iptables chains are now removed idempotently with hook checks and strict error reporting, and stale chains are cleared before a new ruleset is installed.

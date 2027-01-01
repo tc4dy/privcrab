@@ -39,21 +39,24 @@ pub async fn start(iface: &str) -> Result<(), ProbeError> {
         }
         joined = &mut worker => joined,
     };
-    if let Err(err) = &joined {
-        tracing::debug!("probe loop failed: {err:?}");
-        let _ = leave_monitor(iface);
-        let _ = restore_mac(iface);
-    }
-    match joined {
-        Ok(result) => {
-            if result.is_ok() {
-                println!("[*] probe blocker stopped");
-            }
-            result
-        }
+    let outcome = match joined {
+        Ok(result) => result,
         Err(err) => {
             tracing::debug!("{err:?}");
             Err(ProbeError::CaptureOpen(iface.to_string()))
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            println!("[*] probe blocker stopped");
+            stop(iface).map(|_| ())
+        }
+        Err(err) => {
+            tracing::debug!("{err:?}");
+            if let Err(cleanup) = stop(iface) {
+                tracing::debug!("probe cleanup failed: {cleanup:?}");
+            }
+            Err(err)
         }
     }
 }
