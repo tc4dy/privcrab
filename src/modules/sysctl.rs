@@ -92,11 +92,36 @@ pub fn persist(updates: &[(&str, &str)]) -> Result<(), SysctlError> {
     })
 }
 
-pub fn apply(updates: &[(&str, &str)]) -> Result<(), SysctlError> {
-    for (key, value) in updates {
-        write_value(key, value)?;
+fn rollback(originals: &[(&str, String)]) {
+    for (key, value) in originals.iter().rev() {
+        let _ = fs::write(key_path(key), format!("{value}\n"));
     }
-    persist(updates)
+}
+
+pub fn apply(updates: &[(&str, &str)]) -> Result<(), SysctlError> {
+    let mut originals: Vec<(&str, String)> = Vec::with_capacity(updates.len());
+    for (key, _) in updates {
+        match read(key) {
+            Ok(value) => originals.push((key, value)),
+            Err(err) => {
+                rollback(&originals);
+                return Err(err);
+            }
+        }
+    }
+    let mut written = 0;
+    for (key, value) in updates {
+        if let Err(err) = write_value(key, value) {
+            rollback(&originals[..written]);
+            return Err(err);
+        }
+        written += 1;
+    }
+    if let Err(err) = persist(updates) {
+        rollback(&originals[..written]);
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn ipv6_disable() -> Result<(), SysctlError> {
