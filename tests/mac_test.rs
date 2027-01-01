@@ -163,6 +163,7 @@ fn prefix_parser_checks_shape() {
     assert_eq!(oui::parse_prefix("3C:07"), None);
     assert_eq!(oui::parse_prefix("3C:07:54:11"), None);
     assert_eq!(oui::parse_prefix("ZZ:07:54"), None);
+    assert_eq!(oui::parse_prefix("3C:7:54"), None);
 }
 
 #[test]

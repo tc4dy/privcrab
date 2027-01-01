@@ -39,7 +39,11 @@ pub fn parse_prefix(prefix: &str) -> Option<[u8; 3]> {
     let mut out = [0u8; 3];
     let mut parts = prefix.split(':');
     for slot in &mut out {
-        *slot = u8::from_str_radix(parts.next()?, 16).ok()?;
+        let part = parts.next()?;
+        if part.len() != 2 {
+            return None;
+        }
+        *slot = u8::from_str_radix(part, 16).ok()?;
     }
     if parts.next().is_some() {
         return None;

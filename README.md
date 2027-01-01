@@ -661,6 +661,7 @@ Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND
 - hosts sync: duplicate `127.0.1.1` entries are dropped instead of keeping stale hostnames behind after randomization.
 - sysctl apply: partial failures now restore the previously read values instead of leaving some keys changed without persistence.
 - sysctl keys: key validation now rejects empty segments and stray characters instead of accepting doubled or leading dots.
+- oui parsing: vendor prefixes now require two hex digits per octet instead of accepting single-digit parts.
 - state locking: state saves and updates are now serialized with an exclusive flock so concurrent privcrab processes cannot overwrite each other's backups.
 - state path: root invocations through sudo now share the calling user's state file and chown it back, so mac and dns backups no longer split between user and root paths. root-created system state is still checked as a fallback when restoring.
 - dns verification: system lookups now read the configured resolv path, so `PRIVCRAB_RESOLV` is honored during validation and rollback instead of only reading `/etc/resolv.conf`.
