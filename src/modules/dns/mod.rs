@@ -20,8 +20,15 @@ use crate::util::backup;
 use crate::util::iface::is_valid_name;
 
 const RESOLV: &str = "/etc/resolv.conf";
-const PROXY_PID_FILE: &str = "/run/privcrab-dns.pid";
 const SETTLE: Duration = Duration::from_millis(300);
+
+fn pid_file_for(state: &Path) -> PathBuf {
+    state.with_extension("dns.pid")
+}
+
+fn proxy_pid_file() -> PathBuf {
+    pid_file_for(&crate::config::state_path())
+}
 
 fn resolv_file() -> PathBuf {
     std::env::var_os("PRIVCRAB_RESOLV")
@@ -307,16 +314,20 @@ pub async fn serve_proxy(provider: &Provider, protocol: Protocol, port: u16) -> 
     let tcp = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| DnsError::CommandFailed(format!("bind tcp {addr}: {err}")))?;
-    fs::write(PROXY_PID_FILE, format!("{}\n", std::process::id()))
+    let pid_file = proxy_pid_file();
+    if let Some(dir) = pid_file.parent() {
+        fs::create_dir_all(dir).map_err(DnsError::SystemResolverWrite)?;
+    }
+    fs::write(&pid_file, format!("{}\n", std::process::id()))
         .map_err(DnsError::SystemResolverWrite)?;
     let resolver = proxy::build_resolver(provider, protocol);
     let result = proxy::serve_with(resolver, udp, tcp).await;
-    let _ = fs::remove_file(PROXY_PID_FILE);
+    let _ = fs::remove_file(&pid_file);
     result
 }
 
 fn proxy_pid() -> Option<i32> {
-    fs::read_to_string(PROXY_PID_FILE)
+    fs::read_to_string(proxy_pid_file())
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())
 }
@@ -339,12 +350,17 @@ fn start_local_proxy(provider: &Provider, protocol: Protocol) -> Result<(), DnsE
         if proxy_pid().is_some() {
             return Ok(());
         }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(DnsError::CommandFailed(format!(
+                "local dns proxy exited before binding ({status}); port 53 needs root or CAP_NET_BIND_SERVICE"
+            )));
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = child.kill();
     let _ = child.wait();
     Err(DnsError::CommandFailed(
-        "local dns proxy did not start".to_string(),
+        "local dns proxy did not start; port 53 needs root or CAP_NET_BIND_SERVICE".to_string(),
     ))
 }
 
@@ -363,7 +379,7 @@ pub fn stop_local_proxy() {
             }
         }
     }
-    let _ = fs::remove_file(PROXY_PID_FILE);
+    let _ = fs::remove_file(proxy_pid_file());
 }
 
 fn is_our_proxy(pid: i32) -> bool {
@@ -527,6 +543,18 @@ mod tests {
             kind: Some(1),
             proxy,
         }
+    }
+
+    #[test]
+    fn proxy_pid_file_sits_next_to_the_state_file() {
+        assert_eq!(
+            pid_file_for(Path::new("/var/lib/privcrab/state.json")),
+            PathBuf::from("/var/lib/privcrab/state.dns.pid")
+        );
+        assert_eq!(
+            pid_file_for(Path::new("/tmp/custom-state")),
+            PathBuf::from("/tmp/custom-state.dns.pid")
+        );
     }
 
     #[test]

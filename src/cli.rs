@@ -306,7 +306,7 @@ impl Command {
             },
             Command::Dns { action } => match action {
                 DnsAction::Test => Need::None,
-                DnsAction::Proxy { .. } => Need::Root,
+                DnsAction::Proxy { .. } => Need::None,
                 DnsAction::Set { .. } | DnsAction::Restore => Need::SysAdmin,
             },
             Command::Hostname { .. } => Need::SysAdmin,

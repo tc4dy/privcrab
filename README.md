@@ -189,10 +189,11 @@ sudo ./install.sh
 
 **Note:** The installer will automatically run
 `setcap cap_net_admin,cap_net_raw+ep` on the binary so you do not need
-`sudo` for MAC/probe commands. DNS and hostname commands need
-`CAP_SYS_ADMIN` and write access to `/etc/resolv.conf`, `/etc/hostname`
-and `/etc/hosts`, so run those with `sudo` or grant the extra capability
-and file permissions yourself.
+`sudo` for MAC/probe commands. DNS commands need `CAP_SYS_ADMIN`,
+`CAP_NET_BIND_SERVICE` for the local forwarder on port 53, and write
+access to `/etc/resolv.conf`; hostname commands need `CAP_SYS_ADMIN` and
+write access to `/etc/hostname` and `/etc/hosts`. Run those with `sudo`
+or grant the extra capabilities and file permissions yourself.
 
 ### 3. Pre-compiled Binaries
 
@@ -276,17 +277,19 @@ daemon.
 | `mac spoof` / `mac restore` / `mac rotate`    | `CAP_NET_ADMIN`                | Requires ioctl access to modify interface hardware addresses and firewall rules.           |
 | `mac spoof --strict-killswitch` / `dns set --strict-killswitch` / `killswitch on\|off` | `CAP_NET_ADMIN` | Loads nftables or iptables rules.                                                          |
 | `probe start` / `probe stop`                  | `CAP_NET_ADMIN`, `CAP_NET_RAW` | Requires raw sockets (`pcap`) and interface mode switching.                                |
-| `dns set` / `dns restore`                     | `CAP_SYS_ADMIN`                | Writes `/etc/resolv.conf`, calls `resolvectl`, manages the local forwarder and lock flags. |
+| `dns set` / `dns restore`                     | `CAP_SYS_ADMIN`, `CAP_NET_BIND_SERVICE` | Writes `/etc/resolv.conf`, calls `resolvectl`, runs the local forwarder on port 53 and manages lock flags. |
 | `hostname randomize` / `hostname restore`     | `CAP_SYS_ADMIN`                | Calls `sethostname` and writes `/etc/hostname` and `/etc/hosts`.                           |
 | `ipv6` / `ttl` / `dhcp reset`                 | Root                           | Writes `/proc/sys`, `/etc/sysctl.d/99-privcrab.conf` and DHCP identity files.             |
 | `service install` / `service remove`          | Root                           | Writes a systemd unit under `/etc/systemd/system`.                                         |
 | `killswitch status`                           | None                           | Read-only check for an active ruleset.                                                     |
 
 If you skip `setcap`, you must run all privileged commands with `sudo`.
-`dns` and `hostname` commands check for `CAP_SYS_ADMIN` and still need
-write access to `/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` (run
-with `sudo` or grant access via ACLs/file permissions). They drop
-effective and permitted capabilities before exiting.
+`dns` commands check for `CAP_SYS_ADMIN` and still need permission to bind
+port 53 (`CAP_NET_BIND_SERVICE` or root) plus write access to
+`/etc/resolv.conf`. `hostname` commands check for `CAP_SYS_ADMIN` and still
+need write access to `/etc/hostname` and `/etc/hosts` (run with `sudo` or
+grant access via ACLs/file permissions). They drop effective and permitted
+capabilities before exiting.
 
 ------------------------------------------------------------------------
 
@@ -570,7 +573,7 @@ privcrab probe status --iface wlan0
 - Hooks and service templates for NetworkManager, dhcpcd, systemd, resume, runit and OpenRC live in `contrib/` (see `contrib/README.md`). The systemd unit can also be installed with `privcrab service install --iface wlan0`.
 - `install.sh` supports apt, dnf, pacman, zypper, xbps (Void), apk (Alpine) and emerge (Gentoo). CI runs `cargo-audit`, `cargo-deny` with `deny.toml`, strict clippy and root namespace integration tests, publishes a statically linked `x86_64-unknown-linux-musl` binary with SHA256 sums, Sigstore signatures and optional GPG signing.
 
-Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP_SYS_ADMIN` (or root) and drop effective and permitted capabilities before exiting. MAC, kill-switch and rotation commands need `CAP_NET_ADMIN`; `probe start` also needs `CAP_NET_RAW`. `ipv6`, `ttl`, `dhcp reset` and `service` commands need root; `audit --offline` needs no privileges.
+Privilege notes: `dns set/restore` need `CAP_SYS_ADMIN` (or root), `CAP_NET_BIND_SERVICE` for the local forwarder on port 53 and write access to `/etc/resolv.conf`; `hostname randomize/restore` need `CAP_SYS_ADMIN` and write access to `/etc/hostname` and `/etc/hosts`. Both drop effective and permitted capabilities before exiting. MAC, kill-switch and rotation commands need `CAP_NET_ADMIN`; `probe start` also needs `CAP_NET_RAW`. `ipv6`, `ttl`, `dhcp reset` and `service` commands need root; `audit --offline` needs no privileges.
 
 -----------------------------------------------------------------------
 
@@ -650,6 +653,7 @@ Privilege notes: `dns set/restore` and `hostname randomize/restore` require `CAP
 - dns fallback: removed the silent plaintext fallback for doh on `systemd-resolved` setups and the plaintext dot path on non-resolved systems; encrypted protocols now stay encrypted end to end.
 - resolv.conf handling: restore now unlocks immutable files before rewriting, handles symlinked `resolv.conf` in place, and rollback stops the local forwarder and clears saved state on failure.
 - service install: no longer leaves a half-written systemd unit behind when `daemon-reload` or enable fails.
+- dns capabilities: the local forwarder runs without a root check and keeps its pid file next to the state file, so `dns set` works with `CAP_SYS_ADMIN`, `CAP_NET_BIND_SERVICE` and file write access instead of full root.
 - service remove: restoring the mac address now actually runs when the unit is removed.
 - dns mode switch: switching between doh and dot on `systemd-resolved` keeps the saved proxy flag accurate and stops the local forwarder when moving to native dot.
 - clippy and tests: fixed unused imports and updated the version test for 0.1.4.
